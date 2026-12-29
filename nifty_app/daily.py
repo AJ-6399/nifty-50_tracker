@@ -1,0 +1,110 @@
+"""The daily job: twice near the close it fetches the whole day, then sleeps until the next trading day.
+
+If the computer was off, the job runs as soon as the app starts again. Contracts that haven't
+expired still have their history then, so only an expiry day can't be fetched later.
+"""
+from __future__ import annotations
+
+import logging
+import time as clock
+from datetime import date, datetime, time, timedelta
+
+import httpx
+from sqlalchemy.exc import SQLAlchemyError
+
+from .config import IST, MarketCalendar
+from .loader import load
+from .providers.base import AccountError, LoginError, MarketDataProvider, ProviderError
+from .recorder import fetch_days, last_success, record_live, slots
+
+log = logging.getLogger(__name__)
+TRIES, PAUSE = 3, 180  # attempts for each planned fetch, and seconds between them
+PROBLEMS = (ProviderError, httpx.HTTPError, SQLAlchemyError)
+
+
+class DailyJob:
+    def __init__(self, provider: MarketDataProvider, conf: dict, cal: MarketCalendar, session,
+                 now=lambda: datetime.now(IST), sleep=clock.sleep):
+        self.provider, self.conf, self.cal = provider, conf, cal
+        self.session, self.now, self.sleep = session, now, sleep  # passed in, so tests can use a pretend clock
+        self._gave_up: datetime | None = None                     # the planned fetch that won't be tried again
+
+    def run(self) -> list[str]:
+        """One complete fetch. Raises when the options, the part that can't be fetched later, failed."""
+        now, opt = self.now(), self.conf["options"]
+        report = []
+        with self.session() as db:
+            contracts = self.provider.option_contracts(opt["underlying"])
+            passed = [s for s in slots(now.date(), self.cal, opt["interval_minutes"]) if s <= now]
+            if passed and now - passed[-1] < timedelta(minutes=opt["interval_minutes"]):  # the market is open or just closed
+                try:
+                    report.append("Now: " + record_live(db, self.provider, self.conf, contracts, passed[-1], now))
+                except (AccountError, LoginError):
+                    raise
+                except PROBLEMS as e:  # the whole day matters more, so carry on
+                    db.rollback()
+                    log.warning("No live snapshot: %s", e)
+            report.append("Options: " + fetch_days(db, self.provider, self.conf, self.cal, contracts, self.now()))
+            for code in self.conf["instruments"]:
+                for timeframe in self.conf["history"]["timeframes"]:
+                    try:
+                        done = load(db, self.provider, self.conf, self.cal, code, timeframe, now=self.now())
+                        report.append(f"{code} {timeframe}: {done.inserted} new candles")
+                    except (AccountError, LoginError):
+                        raise
+                    except PROBLEMS as e:  # can be fetched tomorrow
+                        log.warning("%s %s failed: %s", code, timeframe, e)
+        return report
+
+    def planned(self, day: date) -> list[datetime]:
+        if self.cal.session_kind(day) != "full":  # short sessions are picked up by the next fetch
+            return []
+        return [datetime.combine(day, time.fromisoformat(t), IST) for t in self.conf["options"]["fetch_times"]]
+
+    def latest_planned(self, now: datetime) -> datetime:
+        for back in range(30):
+            if times := [t for t in self.planned(now.date() - timedelta(days=back)) if t <= now]:
+                return max(times)
+        raise RuntimeError("no trading day in the last 30 days, check market_calendar.yaml")
+
+    def next_planned(self, now: datetime) -> datetime:
+        for ahead in range(30):
+            if times := [t for t in self.planned(now.date() + timedelta(days=ahead)) if t > now]:
+                return min(times)
+        raise RuntimeError("no trading day in the next 30 days, check market_calendar.yaml")
+
+    def run_forever(self) -> None:
+        while True:  # a service runs until it is stopped
+            due = self.latest_planned(self.now())
+            if self._gave_up != due and self._is_missing(due):
+                self._try(due)
+            following = self.next_planned(self.now())
+            log.info("Next fetch: %s", following.strftime("%a %d %b %H:%M"))
+            while (left := (following - self.now()).total_seconds()) > 0:
+                self.sleep(min(left, 60))  # short waits, so a laptop that was asleep notices the time
+
+    def _is_missing(self, due: datetime) -> bool:
+        try:
+            with self.session() as db:
+                last = last_success(db)
+            return last is None or last < due
+        except SQLAlchemyError as e:
+            log.error("The database didn't answer: %s", type(e).__name__)
+            return True
+
+    def _try(self, due: datetime) -> None:
+        for attempt in range(1, TRIES + 1):
+            try:
+                for line in self.run():
+                    log.info(line)
+                return
+            except (AccountError, LoginError) as e:  # repeated logins can lock the account
+                log.error("%s Not trying again before the next planned fetch.", e)
+                break
+            except PROBLEMS as e:
+                log.error("Fetch failed, attempt %d of %d: %s", attempt, TRIES, e)
+            except Exception:  # an odd reply must not stop tomorrow's fetch
+                log.exception("Fetch failed, attempt %d of %d", attempt, TRIES)
+            if attempt < TRIES:
+                self.sleep(PAUSE)
+        self._gave_up = due

@@ -1,4 +1,4 @@
-# The whole app: a database, a one-time migration, the web page and the recorder.
+# The whole app: a database, a one-time migration, the web page and the daily fetch.
 name: nifty
 
 x-app: &app
@@ -51,7 +51,7 @@ services:
 
   recorder:
     <<: *app
-    command: ["record-options"]
+    command: ["collect-daily"]    # sleeps until 15:15, fetches the day, sleeps again
     depends_on:
       migrate: {condition: service_completed_successfully}
     restart: unless-stopped      # comes back after a crash or a reboot

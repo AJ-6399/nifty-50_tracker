@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from datetime import datetime
+from datetime import date, datetime
 
 import httpx
 from sqlalchemy.exc import OperationalError, ProgrammingError
@@ -13,6 +13,7 @@ from . import db as database
 from .backtest import DataNotReady, run
 from .config import IST, ConfigError, market_calendar, settings, strategy_rules
 from .loader import load
+from .options import day_report, expiry_week, recorded_days
 from .providers import get_provider
 from .providers.base import ProviderError
 from .quality import check, summary
@@ -65,17 +66,43 @@ def backtest(args):
     print("\n\"chance\" is the success rate of entering at every hour. Details: http://localhost:8000/results")
 
 
+def options_report(args):
+    conf, cal = settings(), market_calendar()
+    with database.session() as s:
+        day = args.day or next(iter(recorded_days(s)), None)  # the latest day unless one was given
+        report = day_report(s, day, conf, cal) if day else None
+        if not report:
+            print("No options were recorded for this day. They are fetched near the close of each trading day.")
+            return 1
+        week = expiry_week(s, report["expiry"], conf, cal)
+    print(f"{day}, expiry {report['expiry']} ({report['days_to_expiry']} days left), "
+          f"NIFTY {report['spot_first']:g} to {report['spot_last']:g}{', sideways' if report['sideways'] else ''}")
+    if report["expiry"] != report["expected_expiry"]:
+        print(f"Note: the weekday rule expected {report['expected_expiry']}. The exchange's list is used.")
+    print(f"{'option':16}{'premium':>18}{'change':>9}{'IV':>14}{'theta':>16}{'gamma':>18}{'vega':>14}  Greeks from")
+    for c in report["contracts"]:
+        x = c["change"]
+        pair = lambda k, d: "-" if None in (x[f"{k}_first"], x[f"{k}_last"]) else f"{x[f'{k}_first']:.{d}f} > {x[f'{k}_last']:.{d}f}"
+        sources = " + ".join(sorted({p["greeks_source"] or "none" for p in c["points"]}))
+        print(f"{c['strike']:<8g}{c['label']:8}{pair('premium', 2):>18}{percent(x['premium_percent']):>9}{pair('iv', 1):>14}"
+              f"{pair('theta', 1):>16}{pair('gamma', 5):>18}{pair('vega', 1):>14}  {sources}")
+    print("\nThis expiry, day by day (theta as a share of the premium)")
+    for d in week:
+        print(f"  {d['day']}  {d['days_to_expiry']} days left  at the money {percent(d['atm']['theta_percent'], 1):>7}"
+              f"  out of the money {percent(d['otm']['theta_percent'], 1):>7}{'  sideways' if d['sideways'] else ''}")
+
+
 def percent(value, digits=0):
     return "-" if value is None else f"{value:.{digits}f}%"
 
 
-def record_options(args):
-    from .recorder import Recorder  # imported here so other commands start faster
-    recorder = Recorder(get_provider(), settings(), market_calendar(), database.session)
+def collect_daily(args):
+    from .daily import DailyJob  # imported here so other commands start faster
+    job = DailyJob(get_provider(), settings(), market_calendar(), database.session)
     if args.once:
-        print(recorder.record_now())
+        print("\n".join(job.run()))
     else:
-        recorder.run_forever()
+        job.run_forever()
 
 
 def serve(args):
@@ -91,7 +118,8 @@ def main(argv=None):
         ("load-history", load_history, "download candles, then check them"),
         ("data-check", data_check, "look for gaps in the stored candles"),
         ("backtest", backtest, "test the strategies on the stored candles"),
-        ("record-options", record_options, "save live option prices and Greeks every 15 minutes"),
+        ("options-report", options_report, "show how the recorded options moved"),
+        ("collect-daily", collect_daily, "fetch the whole day's options and candles near the close"),
         ("serve", serve, "open the app at http://localhost:8000"),
     ]:
         p = sub.add_parser(name, help=text)
@@ -101,8 +129,10 @@ def main(argv=None):
         if name == "backtest":
             p.add_argument("--strategy", action="append", choices=list(STRATEGIES), help="only this one")
             p.add_argument("--allow-gaps", action="store_true", help="run although candles are missing")
-        if name == "record-options":
-            p.add_argument("--once", action="store_true", help="try it once now, then stop")
+        if name == "options-report":
+            p.add_argument("--day", type=date.fromisoformat, help="for example 2026-12-30; the latest by default")
+        if name == "collect-daily":
+            p.add_argument("--once", action="store_true", help="fetch now, then stop")
         if name == "serve":
             p.add_argument("--host", default="127.0.0.1")
             p.add_argument("--port", type=int, default=8000)

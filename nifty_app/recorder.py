@@ -1,30 +1,27 @@
-"""Save live option prices and Greeks at fixed times through each trading day."""
+"""Save option prices: a live snapshot with Greeks, or the whole day from 15-minute candles."""
 from __future__ import annotations
 
 import logging
-import time as clock
 from datetime import date, datetime, time, timedelta
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import SQLAlchemyError
 
 from .config import IST, MarketCalendar
-from .db import OptionContract, OptionSnapshot
-from .providers.base import AccountError, Contract, LoginError, MarketDataProvider, ProviderError
+from .db import FetchRun, OptionContract, OptionSnapshot
+from .providers.base import (TIMEFRAMES, AccountError, Bar, Contract, LoginError, MarketDataProvider,
+                             ProviderError)
 
 log = logging.getLogger(__name__)
-SPECIAL_CLOSE = time(20, 0)  # Muhurat hours change every year, so keep looking until then
-LOGINS_PER_DAY = 2           # repeated failed logins can lock the account
+RUN_NAME = "NIFTY options"  # how these downloads are named in fetch_runs
 
 
 def slots(day: date, cal: MarketCalendar, minutes: int) -> list[datetime]:
-    kind = cal.session_kind(day)  # full, short or closed
-    if kind is None:
+    """The times to record on a normal trading day: 09:15, 09:30 and so on to 15:30."""
+    if cal.session_kind(day) != "full":
         return []
-    t = datetime.combine(day, cal.open, IST)
-    close = datetime.combine(day, cal.close if kind == "full" else SPECIAL_CLOSE, IST)
+    t, close = datetime.combine(day, cal.open, IST), datetime.combine(day, cal.close, IST)
     out = []
     while t <= close:  # <= so that 15:30 itself is included
         out.append(t)
@@ -32,142 +29,168 @@ def slots(day: date, cal: MarketCalendar, minutes: int) -> list[datetime]:
     return out
 
 
-def choose(contracts: list[Contract], spot: float, today: date, expiries: int, each_side: int,
-           keep: frozenset[tuple[date, float, str]] = frozenset()) -> list[Contract]:
-    """Strikes around the money for the nearest expiries, plus `keep`: contracts already
-    saved today stay in even after the price has moved away from them."""
-    live = sorted({c.expiry for c in contracts if c.expiry >= today})[:expiries]  # the nearest expiries that haven't passed
+def choose(contracts: list[Contract], low: float, high: float, today: date, expiries: int,
+           each_side: int) -> list[Contract]:
+    """Strikes from `each_side` below the lowest price to `each_side` above the highest, nearest expiries."""
+    live = sorted({c.expiry for c in contracts if c.expiry >= today})[:expiries]  # those that haven't passed
     out = []
     for expiry in live:
         chain = [c for c in contracts if c.expiry == expiry]  # all contracts for one expiry
-        strikes = sorted({c.strike for c in chain})  # strike spacing comes from the exchange's own list
-        atm = min(range(len(strikes)), key=lambda i: abs(strikes[i] - spot))  # at the money: the strike closest to the current price
-        near = set(strikes[max(0, atm - each_side):atm + each_side + 1])  # a slice of strikes on both sides
-        out += [c for c in chain if c.strike in near or (c.expiry, c.strike, c.right) in keep]
+        strikes = sorted({c.strike for c in chain})           # strike spacing comes from the exchange's list
+        closest = lambda p: min(range(len(strikes)), key=lambda i: abs(strikes[i] - p))
+        near = set(strikes[max(0, closest(low) - each_side):closest(high) + each_side + 1])
+        out += [c for c in chain if c.strike in near]
     return out
 
 
-class Recorder:
-    def __init__(self, provider: MarketDataProvider, conf: dict, cal: MarketCalendar, session,
-                 now=lambda: datetime.now(IST), sleep=clock.sleep):
-        self.provider, self.conf, self.opt, self.cal = provider, conf, conf["options"], cal
-        self.session, self.now, self.sleep = session, now, sleep  # passed in, so tests can use a pretend clock
-        self._contracts: tuple[date, list[Contract]] | None = None  # today's contract list, kept in memory
-        self._login_failures: tuple[date | None, int] = (None, 0)
-        self._blocked_on: date | None = None  # the day the account was refused
+# A live snapshot
 
-    @property
-    def interval(self) -> timedelta:
-        return timedelta(minutes=self.opt["interval_minutes"])
-
-    def next_slot(self, after: datetime) -> datetime:
-        for i in range(30):  # look ahead over weekends and holidays
-            for s in slots(after.date() + timedelta(days=i), self.cal, self.opt["interval_minutes"]):
-                if s > after:
-                    return s
-        raise RuntimeError("no trading day in the next 30 days, check market_calendar.yaml")
-
-    def run_forever(self) -> None:
-        done = self.now() - self.interval / 2  # a slot that has just begun still counts
-        while True:  # a service runs until it is stopped
-            slot = self.next_slot(done)  # the next quarter hour to record
-            log.info("Next options snapshot: %s", slot.strftime("%a %d %b %H:%M"))
-            due = slot + timedelta(seconds=self.opt["delay_seconds"])
-            while (left := (due - self.now()).total_seconds()) > 0:
-                self.sleep(min(left, 60))  # short waits, so a sleeping laptop wakes on time
-            if self.now() - slot < self.interval / 2:  # too late means the prices belong to another slot
-                self._attempt(slot)
-            else:
-                log.warning("Missed %s: the computer was off, asleep or busy", slot.strftime("%d %b %H:%M"))
-            done = max(slot, self.now() - self.interval / 2)
-
-    def _attempt(self, slot: datetime) -> None:
-        if self._blocked_on == slot.date():
-            return
-        day, failures = self._login_failures
-        if day == slot.date() and failures >= LOGINS_PER_DAY:
-            log.error("Skipped: the Angel One login failed %d times today. Fix it with "
-                      "./scripts/set-credentials.sh, then: docker compose up -d", failures)
-            return
+def record_live(db, provider: MarketDataProvider, conf: dict, contracts: list[Contract], slot: datetime,
+                now: datetime) -> str:
+    """Save the prices of this moment, with the provider's own Greeks, which exist only live."""
+    opt, spec = conf["options"], conf["instruments"][conf["price_instrument"]]
+    index = provider.quotes(spec["exchange"], [spec["token"]]).get(spec["token"])  # NIFTY decides the strikes
+    if index is None:
+        raise ProviderError("no index price in the reply")
+    if index.feed_time and now - index.feed_time > timedelta(minutes=opt["interval_minutes"]):
+        return f"no live prices, the last index price is from {index.feed_time:%d %b %H:%M}"  # market is closed
+    chosen = choose(contracts, index.ltp, index.ltp, slot.date(), opt["expiries"], opt["strikes_each_side"])
+    quotes = provider.quotes(opt["exchange"], [c.token for c in chosen])  # prices for all of them, in batches
+    greeks = {}
+    for expiry in sorted({c.expiry for c in chosen}):
         try:
-            log.info(self.record(slot))
-        except LoginError as e:  # must come first: LoginError is a kind of ProviderError
-            self._login_failures = (slot.date(), failures + 1 if day == slot.date() else 1)
-            log.error("%s", e)
-        except AccountError as e:  # nothing will change today, so wait for tomorrow
-            self._blocked_on = slot.date()
-            log.error("%s No more attempts today.", e)
-        except (ProviderError, httpx.HTTPError, SQLAlchemyError) as e:
-            log.error("Snapshot %s failed: %s: %s", slot.strftime("%H:%M"), type(e).__name__, e)
-        except Exception:  # one odd reply must not stop the following snapshots
-            log.exception("Snapshot %s failed", slot.strftime("%H:%M"))
+            found = provider.option_greeks(opt["underlying"], expiry)
+            greeks |= {(expiry, *k): g for k, g in found.items()}
+        except (AccountError, LoginError):
+            raise
+        except (ProviderError, httpx.HTTPError) as e:  # prices are still worth saving
+            log.warning("No Greeks for %s: %s", expiry, e)
+    rows = []
+    for c in chosen:
+        if q := quotes.get(c.token):
+            g = greeks.get((c.expiry, c.strike, c.right))
+            rows.append((c, dict(
+                slot=slot, captured_at=now, feed_time=q.feed_time, spot=index.ltp, ltp=q.ltp, bid=q.bid, ask=q.ask,
+                volume=q.volume, oi=q.oi, **{k: getattr(g, k, None) for k in ("iv", "delta", "gamma", "theta", "vega")},
+                greeks_source="provider" if g else None, source="live",
+                raw={"quote": q.raw, "greeks": g.raw if g else None})))
+    save(db, opt["underlying"], rows)
+    db.commit()
+    return f"{len(rows)} live prices, {sum(r['greeks_source'] is not None for _, r in rows)} with Greeks"
 
-    def record_now(self) -> str:
-        now = self.now()
-        passed = [s for s in slots(now.date(), self.cal, self.opt["interval_minutes"]) if s <= now]  # today's slots so far
-        if passed and now - passed[-1] < self.interval:
-            return self.record(passed[-1])
-        return self.record(now, save=False)
 
-    def record(self, slot: datetime, save: bool = True) -> str:
-        spec = self.conf["instruments"][self.conf["price_instrument"]]
-        index = self.provider.quotes(spec["exchange"], [spec["token"]]).get(spec["token"])  # NIFTY first, because it decides the strikes
-        if index is None:
-            raise ProviderError("no index price in the reply")
-        if index.feed_time is None:
-            log.warning("The index price has no readable time, so a closed market can't be detected")
-        elif save and self.now() - index.feed_time > self.interval:  # an old price means a holiday that the calendar missed
-            return f"Nothing saved: the market looks closed, the last index price is from {index.feed_time:%d %b %H:%M}"
+# Whole days from candles
 
-        today = slot.date()  # used to pick expiries
-        with self.session() as db:
-            keep = frozenset((e, float(k), r) for e, k, r in db.execute(
-                select(OptionContract.expiry, OptionContract.strike, OptionContract.right).distinct()
-                .join(OptionSnapshot).where(OptionSnapshot.slot >= datetime.combine(today, time(0), IST),
-                                            OptionContract.underlying == self.opt["underlying"])))
-            chosen = choose(self._contract_list(today), index.ltp, today, self.opt["expiries"],  # about 84 contracts
-                            self.opt["strikes_each_side"], keep)
-            if not chosen:
-                raise ProviderError(f"no {self.opt['underlying']} options in the contract list")
-            quotes = self.provider.quotes(self.opt["exchange"], [c.token for c in chosen])  # prices for all of them, in batches
-            captured, greeks = self.now(), {}  # note the time right after the prices arrive
-            for expiry in sorted({c.expiry for c in chosen}):
-                try:
-                    found = self.provider.option_greeks(self.opt["underlying"], expiry)
-                    greeks |= {(expiry, *k): g for k, g in found.items()}  # merge this expiry's Greeks into one dictionary
-                except AccountError:
-                    raise
-                except (ProviderError, httpx.HTTPError) as e:  # prices are still worth saving
-                    log.warning("No Greeks for %s: %s", expiry, e)
-            rows = [(c, quotes[c.token], greeks.get((c.expiry, c.strike, c.right)))  # pair each contract with its price and Greeks
-                    for c in chosen if c.token in quotes]
-            result = (f"{len(rows)} of {len(chosen)} contracts, {sum(g is not None for *_, g in rows)} "
-                      f"with Greeks, NIFTY {index.ltp:g}")
-            if not save:
-                return f"The market is closed, so nothing was saved. Angel One answered with {result}"
-            if not rows:
-                raise ProviderError("no option prices in the reply")
-            self._store(db, slot, captured, index.ltp, rows)
-        return f"Saved {slot:%d %b %H:%M}: {result}"
+def at_slots(bars: list[Bar], step: timedelta, cal: MarketCalendar) -> dict[datetime, tuple[float, int]]:
+    """Turn candles into prices at fixed times: {time: (price, volume so far that day)}.
 
-    def _contract_list(self, today: date) -> list[Contract]:
-        if not self._contracts or self._contracts[0] != today:  # download the large list once a day
-            self._contracts = (today, self.provider.option_contracts(self.opt["underlying"]))
-        return self._contracts[1]
+    The price at 09:30 is the close of the candle that ran from 09:15 to 09:30.
+    The price at 09:15 is the opening price of that first candle.
+    """
+    out, day, total = {}, None, 0
+    for b in sorted(bars, key=lambda b: b.ts):
+        start = b.ts.astimezone(IST)
+        if start.date() != day:
+            day, total = start.date(), 0   # volume starts again each morning
+            if start.time() == cal.open:
+                out[start] = (b.open, 0)
+        total += b.volume or 0
+        out[start + step] = (b.close, total)
+    return out
 
-    def _store(self, db, slot, captured, spot, rows) -> None:
-        name = self.opt["underlying"]
-        stmt = insert(OptionContract).values([dict(underlying=name, **vars(c)) for c, *_ in rows])
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["underlying", "expiry", "strike", "right"],
-            set_={k: stmt.excluded[k] for k in ("symbol", "token", "lot_size")})
-        ids = {(e, float(k), r): i for i, e, k, r in db.execute(stmt.returning(  # the database id for each contract
-            OptionContract.id, OptionContract.expiry, OptionContract.strike, OptionContract.right))}
-        db.execute(insert(OptionSnapshot).values([dict(
-            slot=slot, contract_id=ids[c.expiry, c.strike, c.right], captured_at=captured,
-            feed_time=q.feed_time, spot=spot, ltp=q.ltp, bid=q.bid, ask=q.ask, volume=q.volume, oi=q.oi,
-            **{k: getattr(g, k, None) for k in ("iv", "delta", "gamma", "theta", "vega")},
-            greeks_source="provider" if g else None,
-            raw={"quote": q.raw, "greeks": g.raw if g else None}) for c, q, g in rows]
-        ).on_conflict_do_nothing())  # the first save of a slot stands
-        db.commit()  # nothing is saved until this line
+
+def first_missing_day(db, conf: dict, cal: MarketCalendar, now: datetime) -> date:
+    """Everything before this day is complete, so the fetch starts here."""
+    oldest = now.date() - timedelta(days=conf["options"]["backfill_days"])
+    last = last_success(db)
+    if last is None:
+        return oldest
+    finished = last.time() >= cal.close    # a fetch after the close got the whole day
+    return max(last.date() + timedelta(days=finished), now.date() - timedelta(days=25))
+
+
+def last_success(db) -> datetime | None:
+    last = db.scalar(select(func.max(FetchRun.started_at)).where(
+        FetchRun.instrument == RUN_NAME, FetchRun.status == "ok"))
+    return last.astimezone(IST) if last else None
+
+
+def fetch_days(db, provider: MarketDataProvider, conf: dict, cal: MarketCalendar, contracts: list[Contract],
+               now: datetime) -> str:
+    """Fetch every 15-minute price since the last complete day, for contracts that haven't expired."""
+    opt, spec = conf["options"], conf["instruments"][conf["price_instrument"]]
+    timeframe, first = f"{opt['interval_minutes']}m", first_missing_day(db, conf, cal, now)
+    step, begin = TIMEFRAMES[timeframe], datetime.combine(first, time(0), IST)
+    if first > now.date():
+        return "already complete"
+    run = FetchRun(started_at=now, source=provider.name, instrument=RUN_NAME, timeframe=timeframe, status="running",
+                   received=0, inserted=0, revised=0, rejected=0)
+    db.add(run)
+    db.commit()
+    try:
+        done = lambda bars: [b for b in bars if b.ts + step <= now]  # a candle still forming would change
+        index = done(provider.candles(spec, timeframe, begin, now))
+        if index:                                                    # nothing traded on a holiday
+            spot = at_slots(index, step, cal)
+            chosen = choose(contracts, min(b.low for b in index), max(b.high for b in index), now.date(),
+                            opt["expiries"], opt["strikes_each_side"])
+            for c in chosen:
+                bars = done(provider.candles({"exchange": opt["exchange"], "token": c.token, "has_volume": True},
+                                             timeframe, begin, now))
+                oi = _open_interest(provider, opt["exchange"], c, timeframe, begin, now) if bars else {}
+                rows = [(c, dict(slot=slot, captured_at=slot, feed_time=None, spot=spot[slot][0], ltp=price, bid=None,
+                                 ask=None, volume=volume, oi=oi.get(slot - step), iv=None, delta=None, gamma=None,
+                                 theta=None, vega=None, greeks_source=None, source="candle", raw={"from": "candle"}))
+                        for slot, (price, volume) in at_slots(bars, step, cal).items() if slot in spot]
+                run.received += len(bars)
+                run.inserted += save(db, opt["underlying"], rows)
+                db.commit()                                          # keep each contract, in case a later one fails
+            if not run.received:
+                raise ProviderError("NIFTY has candles but none of its options do")
+        close = datetime.combine(now.date(), cal.close, IST)
+        if now >= close and cal.session_kind(now.date()) == "full" and (not index or close not in spot):
+            raise ProviderError("the last candle of the day isn't available yet")  # tried again shortly
+        run.status = "ok"
+    except BaseException as e:
+        db.rollback()
+        run.status, run.error = "failed", f"{type(e).__name__}: {e}"
+        raise
+    finally:
+        run.finished_at = datetime.now(IST)
+        db.commit()
+    return f"{run.received} candles since {first:%d %b}, {run.inserted} prices new or changed"
+
+
+def _open_interest(provider, exchange, contract, timeframe, begin, now) -> dict[datetime, int]:
+    try:
+        return provider.open_interest(exchange, contract.token, timeframe, begin, now)
+    except (AccountError, LoginError):
+        raise
+    except (ProviderError, httpx.HTTPError) as e:  # useful but not essential
+        log.warning("No open interest for %s: %s", contract.symbol, e)
+        return {}
+
+
+# Storing
+
+def save(db, underlying: str, rows: list[tuple[Contract, dict]]) -> int:
+    """Returns how many prices were new or changed. A candle never replaces a live price,
+    because the live one has bid, ask and Greeks."""
+    if not rows:
+        return 0
+    unique = {(c.expiry, c.strike, c.right): c for c, _ in rows}
+    stmt = insert(OptionContract).values([dict(underlying=underlying, **vars(c)) for c in unique.values()])
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["underlying", "expiry", "strike", "right"],
+        set_={k: stmt.excluded[k] for k in ("symbol", "token", "lot_size")})
+    ids = {(e, float(k), r): i for i, e, k, r in db.execute(stmt.returning(  # the database id for each contract
+        OptionContract.id, OptionContract.expiry, OptionContract.strike, OptionContract.right))}
+    values = [dict(contract_id=ids[c.expiry, c.strike, c.right], **r) for c, r in rows]
+    stmt, table = insert(OptionSnapshot).values(values), OptionSnapshot
+    new = stmt.excluded
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["slot", "contract_id"],
+        set_={k: new[k] for k in values[0] if k not in ("slot", "contract_id")},
+        where=(table.source == "candle") & or_(new.source == "live", *(  # skip rows that didn't change
+            getattr(table, k).is_distinct_from(new[k]) for k in ("spot", "ltp", "volume", "oi"))))
+    return len(db.execute(stmt.returning(table.slot)).all())
