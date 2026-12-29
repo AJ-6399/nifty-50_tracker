@@ -1,0 +1,43 @@
+provider: angel_one
+
+instruments:
+  NIFTY50:
+    exchange: NSE
+    symbol: "Nifty 50"
+    token: "99926000"      # Angel One's id for the NIFTY 50 index
+    has_volume: false      # an index is not traded, so it has no volume
+  NIFTYBEES:               # ETF tracking NIFTY; its volume stands in for the index
+    exchange: NSE
+    symbol: "NIFTYBEES-EQ"
+    token: null            # looked up from Angel One by symbol
+    has_volume: true
+
+price_instrument: NIFTY50
+volume_instrument: NIFTYBEES
+
+history:
+  years: 3
+  warmup_days: 60          # extra history so the 100-period average is ready on day one
+  timeframes: ["1h", "1d"]
+
+session:
+  open: "09:15"
+  close: "15:30"
+
+options:
+  underlying: NIFTY        # name in the exchange's contract list
+  exchange: NFO
+  interval_minutes: 15
+  delay_seconds: 10        # wait after each slot starts, so its first prices are in
+  expiries: 2              # the nearest expiries, read from the contract list
+  strikes_each_side: 10    # around the at-the-money strike, calls and puts
+
+angel_one:
+  base_url: "https://apiconnect.angelone.in"
+  contract_list_url: "https://margincalculator.angelone.in/OpenAPI_File/files/OpenAPIScripMaster.json"
+  timeout_seconds: 20
+  requests_per_minute: 60  # published figures differ (80 to 180), so stay below them all
+  max_retries: 5
+  # Angel One has been reported to cut replies at 500 candles, so each
+  # request asks for a period that stays well under that.
+  days_per_request: {"1h": 90, "1d": 365}
