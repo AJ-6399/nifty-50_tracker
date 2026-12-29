@@ -5,7 +5,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
-TIMEFRAMES = {"1h": timedelta(hours=1), "1d": timedelta(days=1)}  # how long each candle lasts
+TIMEFRAMES = {"1h": timedelta(hours=1), "1d": timedelta(days=1),
+              **{f"{n}m": timedelta(minutes=n) for n in (5, 10, 15, 30)}}  # how long each candle lasts
 
 
 class ProviderError(Exception):  # anything that goes wrong with a provider
@@ -83,6 +84,11 @@ class MarketDataProvider(ABC):  # ABC: a contract that each provider must fulfil
     @abstractmethod
     def quotes(self, exchange: str, tokens: list[str]) -> dict[str, Quote]:
         """Live quotes by token. A token without a quote is left out."""
+
+    @abstractmethod
+    def open_interest(self, exchange: str, token: str, timeframe: str, start: datetime,
+                      end: datetime) -> dict[datetime, int]:
+        """Past open interest of a contract that hasn't expired, by candle start."""
 
     @abstractmethod
     def option_greeks(self, underlying: str, expiry: date) -> dict[tuple[float, str], Greeks]:

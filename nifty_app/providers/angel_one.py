@@ -8,24 +8,26 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import httpx
 import pyotp
 
 from ..config import IST
-from .base import (AccountError, Bar, Contract, Greeks, LoginError, MarketDataProvider, ProviderError,
-                   Quote)
+from .base import (TIMEFRAMES, AccountError, Bar, Contract, Greeks, LoginError, MarketDataProvider,
+                   ProviderError, Quote)
 
 log = logging.getLogger(__name__)
 
 LOGIN = "/rest/auth/angelbroking/user/v1/loginByPassword"  # addresses of the services, below the base URL
 CANDLES = "/rest/secure/angelbroking/historical/v1/getCandleData"
 SEARCH = "/rest/secure/angelbroking/order/v1/searchScrip"
+OPEN_INTEREST = "/rest/secure/angelbroking/historical/v1/getOIData"
 QUOTE = "/rest/secure/angelbroking/market/v1/quote/"
 GREEKS = "/rest/secure/angelbroking/marketData/v1/optionGreek"
 QUOTES_PER_REQUEST = 50
-INTERVALS = {"1h": "ONE_HOUR", "1d": "ONE_DAY"}  # our names, and Angel One's names for them
+INTERVALS = {"1h": "ONE_HOUR", "1d": "ONE_DAY", "5m": "FIVE_MINUTE", "10m": "TEN_MINUTE",
+             "15m": "FIFTEEN_MINUTE", "30m": "THIRTY_MINUTE"}  # our names, and Angel One's names for them
 ACCOUNT_BLOCKED = ("dormant",)  # words in a reply that mean only the account holder can fix it
 EXPIRED_SESSION = {"AG8001", "AG8002", "AG8003", "AB1010", "AB1011", "AB8050", "AB8051"}  # error codes that mean "log in again"
 
@@ -48,19 +50,17 @@ class AngelOneProvider(MarketDataProvider):
                      "X-MACAddress": mac, "X-PrivateKey": credentials["ANGEL_API_KEY"]})
 
     def days_per_request(self, timeframe: str) -> int:
-        return self._options["days_per_request"][timeframe]
+        if timeframe in self._options["days_per_request"]:
+            return self._options["days_per_request"][timeframe]
+        candles_a_day = timedelta(minutes=375) / TIMEFRAMES[timeframe]  # the market is open for 375 minutes
+        return max(1, int(450 / candles_a_day * 7 / 5))                 # stays below 500 candles a reply
 
     def check_login(self) -> None:
         self._login()
 
     def candles(self, instrument, timeframe, start, end):
-        rows = self._call(CANDLES, {  # ask for candles between two times
-            "exchange": instrument["exchange"],
-            "symboltoken": self._token(instrument),
-            "interval": INTERVALS[timeframe],
-            "fromdate": start.astimezone(IST).strftime("%Y-%m-%d %H:%M"),
-            "todate": end.astimezone(IST).strftime("%Y-%m-%d %H:%M"),
-        }) or []
+        rows = self._call(CANDLES, _period(  # ask for candles between two times
+            instrument["exchange"], self._token(instrument), timeframe, start, end)) or []
         try:
             return [Bar(datetime.fromisoformat(r[0]).astimezone(IST), *map(float, r[1:5]),  # turn each plain list into a named, typed record
                         int(r[5]) if instrument["has_volume"] else None) for r in rows]
@@ -95,6 +95,14 @@ class AngelOneProvider(MarketDataProvider):
                     feed_time=_feed_time(r.get("exchFeedTime")),
                     raw={k: v for k, v in r.items() if k != "depth"})
         return out
+
+    def open_interest(self, exchange, token, timeframe, start, end):
+        rows = self._call(OPEN_INTEREST, _period(exchange, token, timeframe, start, end), tries=2) or []
+        try:
+            pairs = [(r["time"], r["oi"]) if isinstance(r, dict) else (r[0], r[-1]) for r in rows]
+            return {datetime.fromisoformat(t).astimezone(IST): int(oi) for t, oi in pairs}
+        except (KeyError, TypeError, ValueError, IndexError) as e:
+            raise ProviderError(f"Angel One sent open interest in an unexpected format: {e}") from e
 
     def option_greeks(self, underlying, expiry):
         wanted = expiry.strftime("%d%b%Y").upper()  # for example 06JAN2027
@@ -172,6 +180,12 @@ class AngelOneProvider(MarketDataProvider):
             self._sleep(wait)
         self._last = time.monotonic()
         return self._http.post(path, json=payload, headers=headers)
+
+
+def _period(exchange: str, token: str, timeframe: str, start: datetime, end: datetime) -> dict:
+    return {"exchange": exchange, "symboltoken": token, "interval": INTERVALS[timeframe],
+            "fromdate": start.astimezone(IST).strftime("%Y-%m-%d %H:%M"),  # Angel One expects Indian time
+            "todate": end.astimezone(IST).strftime("%Y-%m-%d %H:%M")}
 
 
 def _best(side: list | None) -> float | None:
