@@ -1,0 +1,49 @@
+@import "tailwindcss";
+
+/* Colours are named by their job. Dark mode has its own values, picked for a dark background. */
+:root {
+  color-scheme: light dark;
+  --page: #f5f6f8;
+  --card: #ffffff;
+  --line: #e3e6ea;
+  --text: #191919;
+  --muted: #5f6670;
+  --c1: #257de0;
+  --c2: #f47230;
+  --c3: #00b894;
+  --c4: #f2a600;
+  --neutral: #a9b4c0;
+  --up: #007a62;
+  --down: #c93536;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #101113;
+    --card: #191919;
+    --line: #303236;
+    --text: #efefef;
+    --muted: #a0a4ab;
+    --c1: #338ced;
+    --c2: #e76624;
+    --c3: #00a888;
+    --c4: #d28e05;
+    --neutral: #6d7784;
+    --up: #2cc4a4;
+    --down: #f07b7c;
+  }
+}
+@theme inline {
+  --color-page: var(--page);
+  --color-card: var(--card);
+  --color-line: var(--line);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-c1: var(--c1);
+  --color-c2: var(--c2);
+  --color-c3: var(--c3);
+  --color-c4: var(--c4);
+  --color-neutral: var(--neutral);
+  --color-up: var(--up);
+  --color-down: var(--down);
+}
+body { background: var(--page); color: var(--text); }

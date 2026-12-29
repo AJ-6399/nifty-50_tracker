@@ -6,3 +6,6 @@ backups
 logs
 **/__pycache__
 **/*.egg-info
+**/node_modules
+nifty_app/web/static
+reports

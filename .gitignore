@@ -6,3 +6,5 @@ logs/
 reports/
 .pytest_cache/
 backups/
+node_modules/
+nifty_app/web/static/
