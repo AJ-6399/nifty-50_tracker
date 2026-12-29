@@ -27,10 +27,19 @@ session:
 options:
   underlying: NIFTY        # name in the exchange's contract list
   exchange: NFO
-  interval_minutes: 15
-  delay_seconds: 10        # wait after each slot starts, so its first prices are in
+  interval_minutes: 15     # 5, 10, 15 or 30: sizes that Angel One offers as candles
+  # The computer only needs to be on for these two fetches. The first is provisional. The last
+  # 15-minute candle closes at 15:30, so the second completes the day.
+  fetch_times: ["15:15", "15:31"]
+  backfill_days: 7         # how far back the very first fetch looks
   expiries: 2              # the nearest expiries, read from the contract list
-  strikes_each_side: 10    # around the at-the-money strike, calls and puts
+  strikes_each_side: 5     # beyond the highest and lowest NIFTY price of the day
+  expiry_weekday: tuesday  # checked against the contract list; moves to the day before on a holiday
+  compare_strikes: 3       # out-of-the-money calls and puts to compare
+  risk_free_percent: 5.5   # yearly interest rate for estimated Greeks; it matters little near expiry
+  sideways:                # a day counts as sideways when NIFTY stays within both limits
+    change_percent: 0.3    # first to last recorded price
+    range_percent: 0.8     # lowest to highest recorded price
 
 angel_one:
   base_url: "https://apiconnect.angelone.in"
