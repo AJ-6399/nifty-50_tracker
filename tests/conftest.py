@@ -1,0 +1,28 @@
+import os
+import uuid
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
+
+from nifty_app.db import Base
+
+URL = os.environ.get("TEST_DATABASE_URL")
+SCHEMA = f"nifty_tests_{uuid.uuid4().hex[:8]}"  # a random name lets test runs happen side by side
+
+
+@pytest.fixture  # pytest hands the result to any test with a "db" argument
+def db():
+    """Tests run in their own schema, so they never touch your stored candles."""
+    if not URL:
+        pytest.skip("set TEST_DATABASE_URL to run the database tests")
+    engine = create_engine(URL, connect_args={"options": f"-csearch_path={SCHEMA}"})
+    with engine.begin() as c:
+        c.execute(text(f"drop schema if exists {SCHEMA} cascade"))
+        c.execute(text(f"create schema {SCHEMA}"))
+        Base.metadata.create_all(c)  # create empty tables
+    with Session(engine) as s:
+        yield s  # the test runs here; the lines below clean up
+    with engine.begin() as c:
+        c.execute(text(f"drop schema {SCHEMA} cascade"))
+    engine.dispose()
