@@ -1,7 +1,7 @@
 # NIFTY backtesting and options analytics
 
 A local web app that studies the NIFTY 50 index: three years of 1-hour and daily candles
-for backtesting, and live option prices and Greeks saved every 15 minutes.
+for backtesting, and the 15-minute prices of NIFTY options with their Greeks.
 
 **Stack:** Python, FastAPI, PostgreSQL, SQLAlchemy, Alembic, Docker Compose, pytest
 
@@ -9,7 +9,7 @@ for backtesting, and live option prices and Greeks saved every 15 minutes.
 
 ```
 Angel One API ──> provider layer ──┬─> loader ───> candles ──────────┐
-                                   └─> recorder ─> option snapshots ─┤ PostgreSQL
+                                   └─> daily job ─> option prices ───┤ PostgreSQL
                                                                      │
               browser <── web page and API <── data check <──────────┘
 ```
@@ -19,7 +19,7 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
 | `db` | PostgreSQL, with its data in a named volume |
 | `migrate` | creates or updates the tables, then exits |
 | `web` | status page and API on http://localhost:8000, API docs at `/docs` |
-| `recorder` | saves live options during market hours |
+| `recorder` | fetches the whole day at 15:15 and 15:31, and sleeps in between |
 | `cli` | runs single commands, such as `load-history` |
 | `test` | runs the tests |
 
@@ -31,7 +31,10 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
 | `nifty_app/providers/` | data providers; `base.py` is what each must offer |
 | `nifty_app/loader.py` | downloads and stores candles |
 | `nifty_app/quality.py` | finds gaps |
-| `nifty_app/recorder.py` | saves live options |
+| `nifty_app/daily.py` | the schedule of the daily fetch, and catching up |
+| `nifty_app/recorder.py` | turns 15-minute candles and live quotes into saved option prices |
+| `nifty_app/pricing.py` | option prices, implied volatility and Greeks (Black-Scholes) |
+| `nifty_app/options.py` | compares options through the day and the expiry week |
 | `nifty_app/strategies/` | round levels, chart patterns, previous day high and low |
 | `nifty_app/backtest.py` | judges each signal and calculates the statistics |
 | `nifty_app/web/` | API and status page |
@@ -53,8 +56,13 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
 - **Compared with chance.** Each success rate stands beside the rate of entering at every hour.
   On random prices the two agree, which shows that the engine adds no advantage of its own.
 - **Repeatable.** Each result is saved with its rules and a fingerprint of the candles it used.
-- **Greeks are labelled.** Those sent by the provider are marked `provider`, so they can't be
-  confused with estimates from a pricing model.
+- **One fetch covers the day.** Option candles hold every 15-minute price, so nothing has to run all
+  day. Contracts that haven't expired keep their history, so missed days are fetched later.
+- **Greeks are labelled.** The provider gives Greeks only for the present moment. Other times are
+  estimated from the option and NIFTY prices of that time and marked `model`. Where both exist,
+  the options page shows how far apart they are. One comparison never mixes the two.
+- **The model is checked.** Tests compare it with published textbook values and with small changes in price.
+- **Expiry days come from the exchange's contract list.** The Tuesday rule in the settings only checks it.
 - **Index volume.** An index isn't traded and has no volume. The NIFTYBEES ETF stands in for it,
   set by `volume_instrument`.
 - **Market data only.** There is no code that places orders.
@@ -62,7 +70,8 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
 
 ## Known limits
 
-- Angel One doesn't supply history for expired options, so option data starts on the first recorded day.
+- Angel One doesn't supply history for expired options, so an expiry day must be fetched on the same day, after the close.
 - The market calendar was compiled from published lists. Check it against NSE's circulars. It doesn't include 2027 yet.
 - Hourly volume is naturally higher near the open and close, so comparing it with the last 20 candles favours those hours.
 - Signals can overlap, so the average trade is not the result of a real account.
+- An option candle holds the last trade, which for rarely traded strikes can be older than the NIFTY price beside it.
