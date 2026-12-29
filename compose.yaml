@@ -1,0 +1,76 @@
+# The whole app: a database, a one-time migration, the web page and the recorder.
+name: nifty
+
+x-app: &app
+  build: .
+  image: nifty-app
+  env_file: .env                 # Angel One details, only on this computer
+  environment:
+    DATABASE_URL: postgresql+psycopg://nifty:${POSTGRES_PASSWORD:?Run ./scripts/prepare.sh first}@db:5432/nifty
+  volumes:
+    - ./config:/app/config:ro    # edit settings here, then: docker compose restart
+  logging: &logging
+    driver: json-file
+    options: {max-size: "5m", max-file: "5"}
+
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: nifty
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run ./scripts/prepare.sh first}
+      POSTGRES_DB: nifty
+    volumes:
+      - db-data:/var/lib/postgresql   # your candles and options live here
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "nifty"]
+      interval: 3s
+      retries: 20
+    restart: unless-stopped
+    logging: *logging
+
+  migrate:                       # creates or updates the tables, then exits
+    <<: *app
+    entrypoint: ["alembic", "upgrade", "head"]
+    depends_on:
+      db: {condition: service_healthy}
+
+  web:
+    <<: *app
+    command: ["serve", "--host", "0.0.0.0"]
+    ports:
+      - "127.0.0.1:8000:8000"    # reachable from this computer only
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/api/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+    restart: unless-stopped
+
+  recorder:
+    <<: *app
+    command: ["record-options"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    restart: unless-stopped      # comes back after a crash or a reboot
+
+  cli:                           # docker compose run --rm cli <command>
+    <<: *app
+    profiles: [tools]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+  test:                          # docker compose run --rm test
+    <<: *app
+    build: {context: ., target: test}
+    image: nifty-app-test
+    profiles: [tools]
+    environment:
+      TEST_DATABASE_URL: postgresql+psycopg://nifty:${POSTGRES_PASSWORD:?Run ./scripts/prepare.sh first}@db:5432/nifty
+    depends_on:
+      db: {condition: service_healthy}
+
+volumes:
+  db-data:

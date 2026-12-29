@@ -1,0 +1,8 @@
+# Never copied into the image.
+.env
+.git
+.venv
+backups
+logs
+**/__pycache__
+**/*.egg-info
