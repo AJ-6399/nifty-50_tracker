@@ -14,7 +14,7 @@ import httpx
 import pyotp
 
 from ..config import IST
-from .base import (Bar, Contract, Greeks, LoginError, MarketDataProvider, ProviderError,
+from .base import (AccountError, Bar, Contract, Greeks, LoginError, MarketDataProvider, ProviderError,
                    Quote)
 
 log = logging.getLogger(__name__)
@@ -26,6 +26,7 @@ QUOTE = "/rest/secure/angelbroking/market/v1/quote/"
 GREEKS = "/rest/secure/angelbroking/marketData/v1/optionGreek"
 QUOTES_PER_REQUEST = 50
 INTERVALS = {"1h": "ONE_HOUR", "1d": "ONE_DAY"}  # our names, and Angel One's names for them
+ACCOUNT_BLOCKED = ("dormant",)  # words in a reply that mean only the account holder can fix it
 EXPIRED_SESSION = {"AG8001", "AG8002", "AG8003", "AB1010", "AB1011", "AB8050", "AB8051"}  # error codes that mean "log in again"
 
 
@@ -156,6 +157,8 @@ class AngelOneProvider(MarketDataProvider):
                 return body.get("data")
             code = (body or {}).get("errorcode") or (body or {}).get("errorCode") or ""
             reason = _reason(response, body)
+            if any(word in reason.lower() for word in ACCOUNT_BLOCKED):  # stop at once
+                raise AccountError(f"Angel One says: {reason}. Reactivate the account with Angel One, then try again.")
             if (code in EXPIRED_SESSION or response.status_code == 401) and not renewed:  # the pass ran out, so renew it, but only once
                 renewed = True
                 self._login()

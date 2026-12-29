@@ -12,7 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .config import IST, MarketCalendar
 from .db import OptionContract, OptionSnapshot
-from .providers.base import Contract, LoginError, MarketDataProvider, ProviderError
+from .providers.base import AccountError, Contract, LoginError, MarketDataProvider, ProviderError
 
 log = logging.getLogger(__name__)
 SPECIAL_CLOSE = time(20, 0)  # Muhurat hours change every year, so keep looking until then
@@ -54,6 +54,7 @@ class Recorder:
         self.session, self.now, self.sleep = session, now, sleep  # passed in, so tests can use a pretend clock
         self._contracts: tuple[date, list[Contract]] | None = None  # today's contract list, kept in memory
         self._login_failures: tuple[date | None, int] = (None, 0)
+        self._blocked_on: date | None = None  # the day the account was refused
 
     @property
     def interval(self) -> timedelta:
@@ -81,6 +82,8 @@ class Recorder:
             done = max(slot, self.now() - self.interval / 2)
 
     def _attempt(self, slot: datetime) -> None:
+        if self._blocked_on == slot.date():
+            return
         day, failures = self._login_failures
         if day == slot.date() and failures >= LOGINS_PER_DAY:
             log.error("Skipped: the Angel One login failed %d times today. Fix it with "
@@ -91,6 +94,9 @@ class Recorder:
         except LoginError as e:  # must come first: LoginError is a kind of ProviderError
             self._login_failures = (slot.date(), failures + 1 if day == slot.date() else 1)
             log.error("%s", e)
+        except AccountError as e:  # nothing will change today, so wait for tomorrow
+            self._blocked_on = slot.date()
+            log.error("%s No more attempts today.", e)
         except (ProviderError, httpx.HTTPError, SQLAlchemyError) as e:
             log.error("Snapshot %s failed: %s: %s", slot.strftime("%H:%M"), type(e).__name__, e)
         except Exception:  # one odd reply must not stop the following snapshots
@@ -129,6 +135,8 @@ class Recorder:
                 try:
                     found = self.provider.option_greeks(self.opt["underlying"], expiry)
                     greeks |= {(expiry, *k): g for k, g in found.items()}  # merge this expiry's Greeks into one dictionary
+                except AccountError:
+                    raise
                 except (ProviderError, httpx.HTTPError) as e:  # prices are still worth saving
                     log.warning("No Greeks for %s: %s", expiry, e)
             rows = [(c, quotes[c.token], greeks.get((c.expiry, c.strike, c.right)))  # pair each contract with its price and Greeks

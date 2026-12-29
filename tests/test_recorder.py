@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from nifty_app.config import IST, market_calendar, settings
 from nifty_app.db import OptionContract, OptionSnapshot
 from nifty_app.providers.angel_one import AngelOneProvider
+from nifty_app.providers.base import AccountError
 from nifty_app.recorder import Recorder, slots
 from nifty_app.status import option_days
 
@@ -159,6 +160,17 @@ def test_failed_login_stops_for_the_day(fake, rec):
     fake.pin_ok = False
     run_until(rec, fake, TUESDAY.replace(hour=18))
     assert fake.logins == 2
+
+
+def test_dormant_account_stops_for_the_day(fake, rec):
+    calls = []
+
+    def refused(*_):
+        calls.append(fake.now)
+        raise AccountError("Your demat account is dormant.")
+    rec.provider.quotes = refused
+    run_until(rec, fake, TUESDAY.replace(day=30, hour=10))
+    assert [t.day for t in calls] == [29, 30]  # one attempt a day
 
 
 def test_one_failed_slot_does_not_stop_the_next(db, fake, rec):

@@ -16,6 +16,10 @@ class LoginError(ProviderError):  # separate, because retrying a login is risky
     pass
 
 
+class AccountError(ProviderError):  # the account itself is blocked, so trying again can't help
+    pass
+
+
 @dataclass(frozen=True)
 class Bar:
     ts: datetime  # start of the candle, with time zone

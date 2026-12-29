@@ -8,7 +8,7 @@ from nifty_app.config import IST, market_calendar, settings
 from nifty_app.db import Candle, FetchRun
 from nifty_app.loader import is_sane, load
 from nifty_app.providers.angel_one import AngelOneProvider
-from nifty_app.providers.base import Bar, LoginError, ProviderError
+from nifty_app.providers.base import AccountError, Bar, LoginError, ProviderError
 from nifty_app.quality import check, expected_hours
 
 from .fake_angel import FakeAngel
@@ -63,6 +63,15 @@ def test_gives_up_with_the_reason():
     fake.queue = [httpx.Response(500, text="down")] * 5
     with pytest.raises(ProviderError, match="after 5 attempts: HTTP 500"):
         ask(provider(fake))
+
+
+def test_dormant_account_is_not_retried():
+    fake = FakeAngel(CAL)
+    reply = {"status": False, "message": "Your demat account is dormant", "errorcode": "AB2000"}
+    fake.queue = [httpx.Response(200, json=reply)] * 5
+    with pytest.raises(AccountError, match="Reactivate"):
+        ask(provider(fake))
+    assert len(fake.queue) == 4  # one request, not five
 
 
 def test_index_has_no_volume_and_etf_token_is_looked_up():
