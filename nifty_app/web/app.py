@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -10,6 +10,7 @@ from sqlalchemy import select, text
 from .. import db as database
 from ..config import IST, market_calendar, settings
 from ..db import BacktestRun, BacktestSignal, Candle, Instrument
+from ..options import countdown, day_report, expiry_week, recorded_days, recorded_expiries
 from ..quality import check, summary
 from ..status import coverage, option_days, recent_runs
 from ..strategies import STRATEGIES
@@ -49,6 +50,34 @@ def backtest_signals(run_id: int):
                          .order_by(BacktestSignal.number)).all()
     return [dict(ts=r.ts.astimezone(IST), kind=r.kind, direction=r.direction, level=r.level, result=r.result,
                  **r.details) for r in rows]
+
+
+@app.get("/options", include_in_schema=False)
+def options_page():
+    return FileResponse(Path(__file__).with_name("options.html"))
+
+
+@app.get("/api/options")
+def options_index():
+    """What has been recorded, for the menus on the page."""
+    with database.session() as s:
+        return {"days": recorded_days(s), "expiries": recorded_expiries(s)}
+
+
+@app.get("/api/options/day/{day}")
+def options_day(day: date, expiry: date | None = None):
+    cal = market_calendar()
+    with database.session() as s:
+        report = day_report(s, day, settings(), cal, expiry)
+    if not report:
+        raise HTTPException(404, f"No options were recorded on {day} for this expiry")
+    return report | {"hours_to_expiry": countdown(report["expiry"], cal)}
+
+
+@app.get("/api/options/week/{expiry}")
+def options_week(expiry: date):
+    with database.session() as s:
+        return expiry_week(s, expiry, settings(), market_calendar())
 
 
 @app.get("/api/health")

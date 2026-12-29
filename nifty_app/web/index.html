@@ -9,7 +9,7 @@ th,td{text-align:left;padding:.4rem .8rem .4rem 0;border-bottom:1px solid #8884}
 .wrap{overflow-x:auto}
 </style>
 <h1>Data status</h1>
-<p><a href="/results">Backtest results</a></p>
+<p><a href="/results">Backtest results</a> · <a href="/options">Options</a></p>
 <p id="verdict">Checking the stored data…</p>
 <h2>Stored candles</h2><div class="wrap" id="coverage"></div>
 <h2>Saved options data</h2><div class="wrap" id="options"></div>
@@ -32,9 +32,9 @@ async function get(url) { const r = await fetch(url); if (!r.ok) throw Error(r.s
     table("coverage", ["Instrument", "Candles of", "Count", "First", "Last"],
       s.coverage.map(c => [c.instrument, c.timeframe, c.candles, when(c.first), when(c.last)]),
       "Nothing stored yet. Run: docker compose run --rm cli load-history");
-    table("options", ["Day", "15-minute slots", "Contracts", "Rows", "Rows with Greeks"],
+    table("options", ["Day", "15-minute slots", "Contracts", "Rows", "Rows with live Greeks"],
       s.options.map(o => [o.day, o.slots, o.contracts, o.rows, o.with_greeks]),
-      "Nothing saved yet. The recorder saves during market hours.");
+      "Nothing saved yet. They are fetched near the close of each trading day.");
     table("runs", ["Started (IST)", "Instrument", "Candles of", "Result", "New", "Revised", "Rejected", "Error"],
       s.runs.map(r => [when(r.started), r.instrument, r.timeframe, r.status, r.new, r.revised, r.rejected, r.error]),
       "No downloads yet.");

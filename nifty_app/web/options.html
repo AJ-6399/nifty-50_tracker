@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>NIFTY app: options</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px/1.5 system-ui,sans-serif;max-width:76rem;margin:2rem auto;padding:0 1rem}
+table{border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:.35rem .8rem;border-bottom:1px solid #8884;white-space:nowrap}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+.wrap{overflow-x:auto;margin:1rem 0}
+section{margin-top:2.5rem}
+.note{max-width:46rem}
+label{margin-right:1.5rem}
+select{font:inherit;padding:.2rem .4rem}
+</style>
+<p><a href="/">Data status</a> · <a href="/results">Backtest results</a></p>
+<h1>Options</h1>
+<p><label>Day <select id="day"></select></label><label>Expiry <select id="expiry"></select></label></p>
+<p class="note" id="status">Loading…</p>
+<main id="main"></main>
+<script>
+const $ = id => document.getElementById(id);
+const num = (v, d = 2) => v == null ? "–" : v.toFixed(d);
+const pct = (v, d = 1) => v == null ? "–" : v.toFixed(d) + "%";
+const span = (c, k, d) => c[k + "_first"] == null || c[k + "_last"] == null ? "–" : `${num(c[k + "_first"], d)} → ${num(c[k + "_last"], d)}`;
+const hour = t => t.slice(11, 16);
+function el(tag, text, parent) { const e = document.createElement(tag); if (text != null) e.textContent = text; parent?.append(e); return e; }
+function table(parent, heads, rows) {
+  const box = el("div", null, parent); box.className = "wrap";
+  const t = el("table", null, box), h = el("tr", null, el("thead", null, t)), b = el("tbody", null, t);
+  heads.forEach(x => el("th", x, h));
+  rows.forEach(r => { const tr = el("tr", null, b); r.forEach(c => el("td", c, tr)); });
+  return box;
+}
+function section(title, note) { const s = el("section", null, $("main")); el("h2", title, s); if (note) el("p", note, s).className = "note"; return s; }
+async function get(url) { const r = await fetch(url); if (!r.ok) throw Error(r.status); return r.json(); }
+let turn = 0;  // ignores a slow answer after the choice has changed
+
+async function show(useExpiry) {
+  const mine = ++turn, day = $("day").value;
+  let r, week;
+  try {
+    r = await get(`/api/options/day/${day}` + (useExpiry ? `?expiry=${$("expiry").value}` : ""));
+    week = await get(`/api/options/week/${r.expiry}`);
+  } catch (e) {
+    if (mine === turn) { $("main").replaceChildren(); $("status").textContent = e.message === "404" ? "This expiry wasn't recorded on that day." : "Could not read the options."; }
+    return;
+  }
+  if (mine !== turn) return;
+  $("expiry").value = r.expiry;
+  $("main").replaceChildren();
+  const left = r.hours_to_expiry;
+  $("status").textContent = `NIFTY moved from ${num(r.spot_first)} to ${num(r.spot_last)} between ${hour(r.times[0])} and ${hour(r.times.at(-1))}. `
+    + (r.sideways ? "It counts as a sideways day. " : "")
+    + (left > 0 ? `Expires in ${Math.floor(left / 24)} days and ${Math.floor(left % 24)} hours. ` : "These contracts have expired. ")
+    + (r.missing_times.length ? `Not recorded: ${r.missing_times.map(hour).join(", ")}. ` : "")
+    + (r.expiry !== r.expected_expiry ? `The weekday rule expected ${r.expected_expiry}; the exchange's list is used.` : "");
+
+  const s = section("Through the day", "First and last recorded values. The strikes are chosen from the first price of the day and then followed.");
+  table(s, ["Option", "Strike", "Premium", "Change", "IV %", "Theta", "Gamma", "Vega", "Greeks from"], r.contracts.map(c => [
+    c.label, c.strike, span(c.change, "premium", 2), pct(c.change.premium_percent), span(c.change, "iv", 1), span(c.change, "theta", 1),
+    span(c.change, "gamma", 5), span(c.change, "vega", 1), [...new Set(c.points.map(p => p.greeks_source).filter(Boolean))].join(" + ") || "none"]));
+
+  const m = section("What moved the premium", "Rupees gained or lost, split by cause with the Greeks. “Other” is what they don't explain.");
+  table(m, ["Option", "Strike", "NIFTY's move", "Time (theta)", "Volatility (vega)", "Other", "Total"], r.contracts.map(c => {
+    const p = c.change.moved_by;
+    return [c.label, c.strike, ...(p ? [p.index, p.time, p.volatility, p.other].map(v => num(v)) : ["–", "–", "–", "–"]),
+      num(c.change.premium_last - c.change.premium_first)]; }));
+
+  const t = section("Every 15 minutes"), pick = el("select", null, el("label", "Option ", el("p", null, t)));
+  r.contracts.forEach((c, i) => { const o = el("option", `${c.strike} ${c.label}`, pick); o.value = i; });
+  let box;
+  const draw = () => { box?.remove(); box = table(t, ["Time", "NIFTY", "Premium", "IV %", "Theta", "Gamma", "Vega", "Delta", "Volume", "Open interest", "Greeks from"],
+    r.contracts[pick.value].points.map(p => [hour(p.slot), num(p.spot), num(p.premium), num(p.iv, 1), num(p.theta, 1), num(p.gamma, 5), num(p.vega, 1),
+      num(p.delta), p.volume?.toLocaleString("en-IN") ?? "–", p.oi?.toLocaleString("en-IN") ?? "–", p.greeks_source ?? "none"])); };
+  pick.onchange = draw; draw();
+
+  const w = section(`Week to expiry on ${r.expiry}`, "Daily averages of the at-the-money options and of the out-of-the-money options. “Theta share” is one day's time decay as a share of the premium.");
+  table(w, ["Day", "Days left", "NIFTY", "Sideways", "ATM theta", "OTM theta", "ATM theta share", "OTM theta share", "ATM gamma", "OTM gamma", "ATM vega", "OTM vega", "ATM IV %", "OTM IV %", "ATM premium change", "OTM premium change"],
+    week.map(d => [d.day, d.days_to_expiry, `${num(d.spot_first, 0)} → ${num(d.spot_last, 0)}`, d.sideways ? "yes" : "no", num(d.atm.theta, 1), num(d.otm.theta, 1),
+      pct(d.atm.theta_percent), pct(d.otm.theta_percent), num(d.atm.gamma, 5), num(d.otm.gamma, 5), num(d.atm.vega, 1), num(d.otm.vega, 1),
+      num(d.atm.iv, 1), num(d.otm.iv, 1), pct(d.atm.premium_change_percent), pct(d.otm.premium_change_percent)]));
+
+  const k = section("Model check", "Greeks marked “provider” come from Angel One. Angel One gives them only at the moment of asking, so earlier times are marked “model”: estimates from the Black-Scholes formula, using the option and NIFTY prices of that time.");
+  if (r.model_check) table(k, ["Compared", "IV", "Delta", "Gamma", "Theta", "Vega"], [[r.model_check.compared, num(r.model_check.iv), num(r.model_check.delta, 3),
+    num(r.model_check.gamma, 5), num(r.model_check.theta), num(r.model_check.vega)]]).insertAdjacentText("afterend", "Average difference between the two, where both exist.");
+  else el("p", "There were no provider Greeks to compare with on this day.", k);
+}
+(async () => {
+  try {
+    const { days, expiries } = await get("/api/options");
+    if (!days.length) { $("status").textContent = "No options saved yet. They are fetched near the close of each trading day."; return; }
+    days.forEach(d => el("option", d, $("day"))); expiries.forEach(d => el("option", d, $("expiry")));
+    $("day").onchange = () => show(false); $("expiry").onchange = () => show(true);
+    await show(false);
+  } catch { $("status").textContent = "Could not read the options. See what is wrong with: docker compose ps"; }
+})();
+</script></html>
