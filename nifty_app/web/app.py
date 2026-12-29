@@ -9,9 +9,10 @@ from sqlalchemy import select, text
 
 from .. import db as database
 from ..config import IST, market_calendar, settings
-from ..db import Candle, Instrument
+from ..db import BacktestRun, BacktestSignal, Candle, Instrument
 from ..quality import check, summary
 from ..status import coverage, option_days, recent_runs
+from ..strategies import STRATEGIES
 
 app = FastAPI(title="NIFTY app")  # also creates interactive API docs at /docs
 
@@ -19,6 +20,35 @@ app = FastAPI(title="NIFTY app")  # also creates interactive API docs at /docs
 @app.get("/", include_in_schema=False)
 def home():
     return FileResponse(Path(__file__).with_name("index.html"))
+
+
+@app.get("/results", include_in_schema=False)
+def results_page():
+    return FileResponse(Path(__file__).with_name("results.html"))
+
+
+@app.get("/api/backtests")
+def backtests():
+    """The latest run of each strategy."""
+    with database.session() as s:
+        latest = s.scalars(select(BacktestRun).distinct(BacktestRun.strategy)
+                           .order_by(BacktestRun.strategy, BacktestRun.id.desc())).all()
+    order = list(STRATEGIES)
+    return [dict(id=r.id, strategy=r.strategy, title=STRATEGIES[r.strategy][0], created=r.created_at.astimezone(IST),
+                 start=r.period_start, end=r.period_end, gaps=r.gaps, rules=r.rules, data_hash=r.data_hash,
+                 summary=r.summary, patterns=r.patterns)
+            for r in sorted((r for r in latest if r.strategy in order), key=lambda r: order.index(r.strategy))]
+
+
+@app.get("/api/backtests/{run_id}/signals")
+def backtest_signals(run_id: int):
+    with database.session() as s:
+        if not s.get(BacktestRun, run_id):
+            raise HTTPException(404, f"No backtest {run_id}")
+        rows = s.scalars(select(BacktestSignal).where(BacktestSignal.run_id == run_id)
+                         .order_by(BacktestSignal.number)).all()
+    return [dict(ts=r.ts.astimezone(IST), kind=r.kind, direction=r.direction, level=r.level, result=r.result,
+                 **r.details) for r in rows]
 
 
 @app.get("/api/health")
