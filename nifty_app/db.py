@@ -88,6 +88,33 @@ class OptionSnapshot(Base):
     raw: Mapped[dict] = mapped_column(JSONB)  # JSONB: searchable JSON inside PostgreSQL
 
 
+class BacktestRun(Base):
+    """One backtest of one strategy, with everything needed to repeat it."""
+    __tablename__ = "backtest_runs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    strategy: Mapped[str] = mapped_column(String(40), index=True)
+    period_start: Mapped[date] = mapped_column(Date)
+    period_end: Mapped[date] = mapped_column(Date)
+    rules: Mapped[dict] = mapped_column(JSONB)          # the settings that were used
+    data_hash: Mapped[str] = mapped_column(String(64))  # a fingerprint of the candles that were used
+    gaps: Mapped[int] = mapped_column(Integer)          # gaps in the candles, when the user allowed them
+    summary: Mapped[list] = mapped_column(JSONB)        # statistics for each kind of signal
+    patterns: Mapped[list] = mapped_column(JSONB)       # formations found, confirmed and failed
+
+
+class BacktestSignal(Base):
+    __tablename__ = "backtest_signals"
+    run_id: Mapped[int] = mapped_column(ForeignKey("backtest_runs.id", ondelete="CASCADE"), primary_key=True)
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # start of the signal candle
+    kind: Mapped[str] = mapped_column(String(40))
+    direction: Mapped[int] = mapped_column(Integer)                # +1 expects a rise, -1 a fall
+    level: Mapped[float] = mapped_column(Float)
+    result: Mapped[str] = mapped_column(String(10))                # success, failed or open
+    details: Mapped[dict] = mapped_column(JSONB)                   # context, movement and trade
+
+
 @lru_cache  # build the connection pool once, then reuse it
 def _factory(url: str) -> sessionmaker:
     return sessionmaker(create_engine(url, pool_pre_ping=True))  # pre_ping replaces a connection that has died

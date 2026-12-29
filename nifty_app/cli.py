@@ -10,12 +10,14 @@ import httpx
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from . import db as database
-from .config import IST, ConfigError, market_calendar, settings
+from .backtest import DataNotReady, run
+from .config import IST, ConfigError, market_calendar, settings, strategy_rules
 from .loader import load
 from .providers import get_provider
 from .providers.base import ProviderError
 from .quality import check, summary
 from .status import coverage
+from .strategies import STRATEGIES
 
 def check_login(_):
     get_provider().check_login()  # raises an error with the reason when it fails
@@ -50,6 +52,23 @@ def data_check(_):
     return 0 if result["passed"] else 1  # exit code 1 lets scripts and CI notice a failure
 
 
+def backtest(args):
+    with database.session() as s:
+        for r in run(s, settings(), strategy_rules(), market_calendar(), args.strategy, allow_gaps=args.allow_gaps):
+            print(f"\n{STRATEGIES[r.strategy][0]}, {r.period_start} to {r.period_end}")
+            for p in r.patterns:
+                print(f"  {p['kind']}: {p['found']} found, {p['confirmed']} confirmed, {p['failed']} failed")
+            print(f"  {'signal':28}{'count':>6}{'success':>9}{'chance':>8}{'after costs':>13}")
+            for k in r.summary:
+                print(f"  {k['kind']:28}{k['signals']:>6}{percent(k['success_rate']):>9}"
+                      f"{percent(k['chance_rate']):>8}{percent(k['average_net'], 2):>13}")
+    print("\n\"chance\" is the success rate of entering at every hour. Details: http://localhost:8000/results")
+
+
+def percent(value, digits=0):
+    return "-" if value is None else f"{value:.{digits}f}%"
+
+
 def record_options(args):
     from .recorder import Recorder  # imported here so other commands start faster
     recorder = Recorder(get_provider(), settings(), market_calendar(), database.session)
@@ -71,6 +90,7 @@ def main(argv=None):
         ("check-login", check_login, "test the saved details"),
         ("load-history", load_history, "download candles, then check them"),
         ("data-check", data_check, "look for gaps in the stored candles"),
+        ("backtest", backtest, "test the strategies on the stored candles"),
         ("record-options", record_options, "save live option prices and Greeks every 15 minutes"),
         ("serve", serve, "open the app at http://localhost:8000"),
     ]:
@@ -78,6 +98,9 @@ def main(argv=None):
         p.set_defaults(func=func)  # remembers which function to run
         if name == "load-history":
             p.add_argument("--full", action="store_true", help="download the whole period again")
+        if name == "backtest":
+            p.add_argument("--strategy", action="append", choices=list(STRATEGIES), help="only this one")
+            p.add_argument("--allow-gaps", action="store_true", help="run although candles are missing")
         if name == "record-options":
             p.add_argument("--once", action="store_true", help="try it once now, then stop")
         if name == "serve":
@@ -90,7 +113,7 @@ def main(argv=None):
     logging.getLogger("httpx").setLevel(logging.WARNING)  # hide one line for each web request
     try:
         sys.exit(args.func(args) or 0)  # run the chosen command; None means success
-    except (ConfigError, ProviderError) as e:  # expected problems: show one line, not a traceback
+    except (ConfigError, ProviderError, DataNotReady) as e:  # expected problems: show one line, not a traceback
         sys.exit(f"Error: {e}")
     except httpx.TransportError as e:
         sys.exit(f"Error: could not reach Angel One ({type(e).__name__}). Check your connection.")
