@@ -81,7 +81,7 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
 ## Known limits
 
 - Angel One doesn't supply history for expired options, so an expiry day must be fetched on the same day, after the close.
-- The market calendar was compiled from published lists. Check it against NSE's circulars. It doesn't include 2027 yet.
+- The market calendar was compiled from published lists. Check it against NSE's circulars. It ends with 2027, which came from NSE circular FAOP78112.
 - Hourly volume is naturally higher near the open and close, so comparing it with the last 20 candles favours those hours.
 - Signals can overlap, so the average trade is not the result of a real account.
 - An option candle holds the last trade, which for rarely traded strikes can be older than the NIFTY price beside it.

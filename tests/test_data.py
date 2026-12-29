@@ -149,7 +149,7 @@ def test_changed_prices_are_counted_as_revised(db):
 
 
 def test_missing_calendar_year_is_flagged(db):
-    later = datetime(2027, 3, 1, 12, tzinfo=IST)
+    later = datetime(2028, 3, 1, 12, tzinfo=IST)
     assert "calendar_missing_year" in {i.kind for i in check(db, CONF, CAL, later)}
 
 
