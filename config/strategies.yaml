@@ -1,0 +1,52 @@
+# Rules for the three strategies. Change a value, run the backtest again, and compare.
+# Percentages are written as percent: 0.5 means 0.5%.
+
+common:
+  ma_period: 100
+  ma_type: sma            # sma or ema
+  ma_slope_bars: 20       # the average is rising if it is higher than this many candles ago
+  volume_period: 20       # compare volume with the average of this many earlier candles
+  min_volume_ratio: 1.0   # above this, a signal counts as confirmed by volume
+  near_ma_percent: 0.2    # closer than this to the 100 MA counts as "near"
+
+# How every signal is judged. The same rules apply to all strategies.
+outcome:
+  window_bars: 14         # hourly candles to watch after a signal, about two days
+  target_percent: 0.75    # success: price moves this far the expected way first
+  stop_percent: 0.5       # failure: price moves this far the wrong way first
+  hold_bars: 3            # a level "held" if this many closes stay on the right side
+  cost_percent: 0.05      # total cost of buying and selling, taken from each trade
+
+round_levels:
+  enabled: true
+  levels: [20000, 21000, 22000, 23000, 24000, 25000, 26000, 27000, 28000, 29000, 30000]
+  include_ma: true        # also study the 100 MA itself as a moving level
+  touch_percent: 0.05     # how close counts as touching a level
+  reversal_bars: 7        # crossing back within this many candles is a failed break
+  flip_bars: 35           # a broken level can act as new support or resistance for this long
+  cooldown_bars: 7        # count repeated touches once in this many candles
+
+chart_patterns:
+  enabled: true
+  pivot_bars: 3           # a peak must be the highest of this many candles on each side
+  head_and_shoulders:
+    head_min_percent: 0.3      # the head must be this far beyond both shoulders
+    shoulder_tolerance: 0.35   # largest shoulder difference, as a share of the pattern height
+    neckline_tolerance: 0.35   # largest neckline tilt, as a share of the pattern height
+    max_side_ratio: 2.5        # one side may take at most this many times as long as the other
+    max_bars: 100              # longest pattern, left shoulder to right shoulder
+    max_wait_bars: 35          # the neckline must break within this many candles
+  flag:
+    pole_percent: 1.2     # smallest first move
+    pole_bars: 7          # the move must happen within this many candles
+    min_bars: 4           # shortest flag
+    max_bars: 20          # longest flag
+    max_retrace: 0.5      # the flag may give back at most this share of the first move
+    max_width: 0.5        # widest flag channel, as a share of the first move
+
+previous_day:
+  enabled: true
+  touch_percent: 0.05
+  reversal_bars: 7
+  flip_bars: 7
+  cooldown_bars: 7

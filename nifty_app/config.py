@@ -34,6 +34,10 @@ def settings() -> dict:
     return _load("settings.yaml")
 
 
+def strategy_rules() -> dict:
+    return _load("strategies.yaml")
+
+
 def database_url() -> str:
     url = env("DATABASE_URL")
     if not url:  # stop early instead of failing later with a confusing error
