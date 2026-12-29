@@ -216,3 +216,16 @@ def run(db, conf: dict, rules: dict, cal: MarketCalendar, names: list[str] | Non
         runs.append(record)
     db.commit()
     return runs
+
+
+def refresh(db, conf: dict, rules: dict, cal: MarketCalendar, now: datetime) -> list[BacktestRun]:
+    """Run again only the strategies whose candles or rules have changed since their last run.
+    Gaps are allowed here, and the results say how many there were."""
+    s = load_series(db, conf, rules["common"])
+    mark = fingerprint(s, previous_day_ranges(db, conf["price_instrument"], cal))
+    changed = []
+    for name in (n for n in STRATEGIES if rules[n]["enabled"]):
+        last = db.scalar(select(BacktestRun).where(BacktestRun.strategy == name).order_by(BacktestRun.id.desc()).limit(1))
+        if not last or last.data_hash != mark or last.rules != {k: rules[k] for k in ("common", "outcome", name)}:
+            changed.append(name)
+    return run(db, conf, rules, cal, changed, now, allow_gaps=True) if changed else []
