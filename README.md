@@ -2,8 +2,10 @@
 
 A local web app that studies the NIFTY 50 index: three years of 1-hour and daily candles
 for backtesting, and the 15-minute prices of NIFTY options with their Greeks.
+The results appear in a dashboard with charts and in a daily Excel report.
 
-**Stack:** Python, FastAPI, PostgreSQL, SQLAlchemy, Alembic, Docker Compose, pytest
+**Stack:** Python, FastAPI, PostgreSQL, SQLAlchemy, Alembic, XlsxWriter, React,
+Tailwind CSS, TradingView Lightweight Charts, Docker Compose, pytest
 
 ## How it fits together
 
@@ -11,15 +13,16 @@ for backtesting, and the 15-minute prices of NIFTY options with their Greeks.
 Angel One API ──> provider layer ──┬─> loader ───> candles ──────────┐
                                    └─> daily job ─> option prices ───┤ PostgreSQL
                                                                      │
-              browser <── web page and API <── data check <──────────┘
+   browser <── React pages <── API <── backtest, options, overview <─┤
+                 Excel reports <── daily job <──────────────────────┘
 ```
 
 | Container | Job |
 |---|---|
 | `db` | PostgreSQL, with its data in a named volume |
 | `migrate` | creates or updates the tables, then exits |
-| `web` | status page and API on http://localhost:8000, API docs at `/docs` |
-| `recorder` | fetches the whole day at 15:15 and 15:31, and sleeps in between |
+| `web` | dashboard and API on http://localhost:8000, API docs at `/docs` |
+| `recorder` | fetches the whole day and writes the report at 15:15 and 15:31, and sleeps in between |
 | `cli` | runs single commands, such as `load-history` |
 | `test` | runs the tests |
 
@@ -37,7 +40,10 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
 | `nifty_app/options.py` | compares options through the day and the expiry week |
 | `nifty_app/strategies/` | round levels, chart patterns, previous day high and low |
 | `nifty_app/backtest.py` | judges each signal and calculates the statistics |
-| `nifty_app/web/` | API and status page |
+| `nifty_app/overview.py` | what the market looks like now, and whether a result beats chance |
+| `nifty_app/reports.py` | the Excel report with its ten sheets |
+| `nifty_app/web/app.py` | the API, which also serves the finished pages |
+| `frontend/` | the pages, in React |
 | `migrations/` | database changes, in order |
 
 ## Design decisions
@@ -55,9 +61,13 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
   If one candle touches both, it counts as a loss. Costs are taken from every trade.
 - **Compared with chance.** Each success rate stands beside the rate of entering at every hour.
   On random prices the two agree, which shows that the engine adds no advantage of its own.
+- **Honest verdicts.** A result counts as "above chance" only with at least 30 signals and a difference of
+  three standard errors, because the best of many signals always looks good by luck.
 - **Repeatable.** Each result is saved with its rules and a fingerprint of the candles it used.
 - **One fetch covers the day.** Option candles hold every 15-minute price, so nothing has to run all
   day. Contracts that haven't expired keep their history, so missed days are fetched later.
+- **Provisional and final reports.** A report is final only when all hourly candles and option prices of the
+  day are stored. Until then it lists what is missing, and the final report replaces it.
 - **Greeks are labelled.** The provider gives Greeks only for the present moment. Other times are
   estimated from the option and NIFTY prices of that time and marked `model`. Where both exist,
   the options page shows how far apart they are. One comparison never mixes the two.
