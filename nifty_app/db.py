@@ -85,6 +85,7 @@ class OptionSnapshot(Base):
     theta: Mapped[float | None] = mapped_column(Float)  # premium lost per day as expiry nears
     vega: Mapped[float | None] = mapped_column(Float)  # premium change for a 1-point change in IV
     greeks_source: Mapped[str | None] = mapped_column(String(20))  # provider, or empty
+    source: Mapped[str] = mapped_column(String(10), server_default="live")  # live quote, or candle
     raw: Mapped[dict] = mapped_column(JSONB)  # JSONB: searchable JSON inside PostgreSQL
 
 
