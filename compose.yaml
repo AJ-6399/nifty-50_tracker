@@ -9,6 +9,7 @@ x-app: &app
     DATABASE_URL: postgresql+psycopg://nifty:${POSTGRES_PASSWORD:?Run ./scripts/prepare.sh first}@db:5432/nifty
   volumes:
     - ./config:/app/config:ro    # edit settings here, then: docker compose restart
+    - reports:/app/reports       # Excel files, written by one container and offered for download by another
   logging: &logging
     driver: json-file
     options: {max-size: "5m", max-file: "5"}
@@ -51,7 +52,7 @@ services:
 
   recorder:
     <<: *app
-    command: ["collect-daily"]    # sleeps until 15:15, fetches the day, sleeps again
+    command: ["collect-daily"]    # sleeps until 15:15, fetches the day, writes the report
     depends_on:
       migrate: {condition: service_completed_successfully}
     restart: unless-stopped      # comes back after a crash or a reboot
@@ -73,4 +74,5 @@ services:
       db: {condition: service_healthy}
 
 volumes:
+  reports:
   db-data:

@@ -96,9 +96,20 @@ def percent(value, digits=0):
     return "-" if value is None else f"{value:.{digits}f}%"
 
 
+def make_report(args):
+    from .reports import create
+    with database.session() as s:
+        try:
+            path = create(s, settings(), strategy_rules(), market_calendar(), args.day)
+        except ValueError as e:
+            print(e)
+            return 1
+    print(f"Created {path.name}. Download it at http://localhost:8000/reports")
+
+
 def collect_daily(args):
     from .daily import DailyJob  # imported here so other commands start faster
-    job = DailyJob(get_provider(), settings(), market_calendar(), database.session)
+    job = DailyJob(get_provider(), settings(), strategy_rules(), market_calendar(), database.session)
     if args.once:
         print("\n".join(job.run()))
     else:
@@ -119,7 +130,8 @@ def main(argv=None):
         ("data-check", data_check, "look for gaps in the stored candles"),
         ("backtest", backtest, "test the strategies on the stored candles"),
         ("options-report", options_report, "show how the recorded options moved"),
-        ("collect-daily", collect_daily, "fetch the whole day's options and candles near the close"),
+        ("report", make_report, "write the Excel report for one day"),
+        ("collect-daily", collect_daily, "fetch the whole day near the close and write the Excel report"),
         ("serve", serve, "open the app at http://localhost:8000"),
     ]:
         p = sub.add_parser(name, help=text)
@@ -129,7 +141,7 @@ def main(argv=None):
         if name == "backtest":
             p.add_argument("--strategy", action="append", choices=list(STRATEGIES), help="only this one")
             p.add_argument("--allow-gaps", action="store_true", help="run although candles are missing")
-        if name == "options-report":
+        if name in ("options-report", "report"):
             p.add_argument("--day", type=date.fromisoformat, help="for example 2026-12-30; the latest by default")
         if name == "collect-daily":
             p.add_argument("--once", action="store_true", help="fetch now, then stop")

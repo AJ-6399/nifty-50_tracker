@@ -1,4 +1,5 @@
-"""The daily job: twice near the close it fetches the whole day, then sleeps until the next trading day.
+"""The daily job: twice near the close it fetches the whole day and writes the Excel report, then sleeps
+until the next trading day. The first report is provisional and the second is final.
 
 If the computer was off, the job runs as soon as the app starts again. Contracts that haven't
 expired still have their history then, so only an expiry day can't be fetched later.
@@ -12,20 +13,24 @@ from datetime import date, datetime, time, timedelta
 import httpx
 from sqlalchemy.exc import SQLAlchemyError
 
+from .backtest import DataNotReady, refresh
 from .config import IST, MarketCalendar
 from .loader import load
+from .options import recorded_days
 from .providers.base import AccountError, LoginError, MarketDataProvider, ProviderError
 from .recorder import fetch_days, last_success, record_live, slots
+from .reports import create, saved
 
 log = logging.getLogger(__name__)
 TRIES, PAUSE = 3, 180  # attempts for each planned fetch, and seconds between them
+REPORT_DAYS = 7         # recent days that should have a final report
 PROBLEMS = (ProviderError, httpx.HTTPError, SQLAlchemyError)
 
 
 class DailyJob:
-    def __init__(self, provider: MarketDataProvider, conf: dict, cal: MarketCalendar, session,
+    def __init__(self, provider: MarketDataProvider, conf: dict, rules: dict, cal: MarketCalendar, session,
                  now=lambda: datetime.now(IST), sleep=clock.sleep):
-        self.provider, self.conf, self.cal = provider, conf, cal
+        self.provider, self.conf, self.rules, self.cal = provider, conf, rules, cal
         self.session, self.now, self.sleep = session, now, sleep  # passed in, so tests can use a pretend clock
         self._gave_up: datetime | None = None                     # the planned fetch that won't be tried again
 
@@ -54,7 +59,36 @@ class DailyJob:
                         raise
                     except PROBLEMS as e:  # can be fetched tomorrow
                         log.warning("%s %s failed: %s", code, timeframe, e)
+            report += self.after_fetch(db)
         return report
+
+    def after_fetch(self, db) -> list[str]:
+        """Refresh the backtest and write the report. A problem here never repeats the fetch."""
+        report, now = [], self.now()
+        try:
+            if now >= self.latest_close(now):  # once a day is enough, when its candles are complete
+                if updated := refresh(db, self.conf, self.rules, self.cal, now):
+                    report.append(f"Backtest: {len(updated)} strategies updated")
+        except DataNotReady as e:
+            log.warning("No new backtest: %s", e)
+        except Exception:
+            db.rollback()
+            log.exception("The backtest failed")
+        done = {r["day"] for r in saved() if r["kind"] == "final"}
+        first_fetch = datetime.combine(now.date(), time.fromisoformat(min(self.conf["options"]["fetch_times"])), IST)
+        for day in reversed(recorded_days(db)[:REPORT_DAYS]):  # includes days that were caught up
+            if str(day) in done or (day == now.date() and now < first_fetch):
+                continue
+            try:
+                report.append(f"Report: {create(db, self.conf, self.rules, self.cal, day, now).name}")
+            except Exception:
+                db.rollback()
+                log.exception("The report for %s failed. Try again with: docker compose run --rm cli report --day %s", day, day)
+        return report
+
+    def latest_close(self, now: datetime) -> datetime:
+        """Today's close on a trading day. On other days the latest candles are complete already."""
+        return datetime.combine(now.date(), self.cal.close, IST) if self.cal.session_kind(now.date()) else now
 
     def planned(self, day: date) -> list[datetime]:
         if self.cal.session_kind(day) != "full":  # short sessions are picked up by the next fetch

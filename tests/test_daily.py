@@ -7,16 +7,17 @@ import httpx
 import pytest
 from sqlalchemy import func, select
 
-from nifty_app.config import IST, market_calendar, settings
+from nifty_app.config import IST, market_calendar, settings, strategy_rules
 from nifty_app.daily import DailyJob
 from nifty_app.db import Candle, FetchRun, OptionContract, OptionSnapshot
 from nifty_app.options import day_report
 from nifty_app.providers.angel_one import AngelOneProvider
 from nifty_app.providers.base import Bar
 from nifty_app.recorder import at_slots, choose, slots
+from nifty_app.reports import saved
 from nifty_app.status import option_days
 
-CAL, CONF = market_calendar(), settings()
+CAL, CONF, RULES = market_calendar(), settings(), strategy_rules()
 CRED = {"ANGEL_API_KEY": "key", "ANGEL_CLIENT_CODE": "A1", "ANGEL_PIN": "1234", "ANGEL_TOTP_SECRET": "JBSWY3DPEHPK3PXP" * 2}
 CONF = CONF | {"history": CONF["history"] | {"years": 0, "warmup_days": 10}}  # little to download, so tests are quick
 EXPIRIES = ["29DEC2026", "05JAN2027", "12JAN2027"]
@@ -116,7 +117,7 @@ def build(db, now):
 
     def sleep(seconds):
         fake.now += timedelta(seconds=seconds)
-    return fake, DailyJob(provider, CONF, CAL, lambda: nullcontext(db), now=lambda: fake.now, sleep=sleep)
+    return fake, DailyJob(provider, CONF, RULES, CAL, lambda: nullcontext(db), now=lambda: fake.now, sleep=sleep)
 
 
 class Stop(Exception):
@@ -264,3 +265,31 @@ def test_slot_times():
     day = [f"{s:%H:%M}" for s in slots(TUESDAY, CAL, 15)]
     assert (day[0], day[1], day[-1], len(day)) == ("09:15", "09:30", "15:30", 26)
     assert slots(date(2026, 12, 25), CAL, 15) == []
+
+
+# Reports
+
+def reports():
+    return [(r["day"], r["kind"]) for r in saved()]
+
+
+def test_reports_are_provisional_then_final(db):
+    fake, job = build(db, at(MONDAY, "15:15:05"))
+    job.run()
+    assert reports()[0] == ("2026-12-28", "provisional")
+    fake.now = at(MONDAY, "15:31")
+    report = job.run()
+    assert reports()[0] == ("2026-12-28", "final") and "Report: nifty-2026-12-28-final.xlsx" in report
+
+
+def test_reports_are_made_for_days_that_were_missed(db):
+    fake, job = build(db, at(TUESDAY, "10:05"))
+    job.run()
+    assert reports()[0] == ("2026-12-28", "final")  # and none yet for today, which has just begun
+
+
+def test_a_failed_report_does_not_fail_the_fetch(db, monkeypatch):
+    fake, job = build(db, at(MONDAY, "15:31"))
+    monkeypatch.setattr("nifty_app.daily.create", lambda *a, **k: 1 / 0)
+    run_until(fake, job, at(MONDAY, "15:50"))
+    assert len(saved_times(db, MONDAY)) == 26 and len([c for c in fake.calls if c[1] == "optionGreek"]) <= 2

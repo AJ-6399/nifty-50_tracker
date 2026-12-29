@@ -26,3 +26,9 @@ def db():
     with engine.begin() as c:
         c.execute(text(f"drop schema {SCHEMA} cascade"))
     engine.dispose()
+
+
+@pytest.fixture(autouse=True)  # used by every test without asking
+def reports_folder(tmp_path, monkeypatch):
+    """Reports made by tests go to a temporary folder."""
+    monkeypatch.setenv("NIFTY_REPORTS_DIR", str(tmp_path / "reports"))
