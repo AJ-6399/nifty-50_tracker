@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>NIFTY app: data status</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px/1.5 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:.4rem .8rem .4rem 0;border-bottom:1px solid #8884}
+.wrap{overflow-x:auto}
+</style>
+<h1>Data status</h1>
+<p id="verdict">Checking the stored data…</p>
+<h2>Stored candles</h2><div class="wrap" id="coverage"></div>
+<h2>Saved options data</h2><div class="wrap" id="options"></div>
+<h2>Check results</h2><div class="wrap" id="issues"></div>
+<h2>Recent downloads</h2><div class="wrap" id="runs"></div>
+<script>
+const when = s => s ? s.slice(0, 16).replace("T", " ") : "";
+function table(id, heads, rows, empty) {
+  const box = document.getElementById(id);
+  if (!rows.length) { box.textContent = empty; return; }
+  const t = document.createElement("table");
+  const add = (cells, tag) => { const r = t.insertRow();
+    for (const c of cells) { const e = document.createElement(tag); e.textContent = c ?? ""; r.append(e); } };
+  add(heads, "th"); rows.forEach(r => add(r, "td")); box.replaceChildren(t);
+}
+async function get(url) { const r = await fetch(url); if (!r.ok) throw Error(r.status); return r.json(); }
+(async () => {
+  try {
+    const s = await get("/api/data/status");
+    table("coverage", ["Instrument", "Candles of", "Count", "First", "Last"],
+      s.coverage.map(c => [c.instrument, c.timeframe, c.candles, when(c.first), when(c.last)]),
+      "Nothing stored yet. Run: docker compose run --rm cli load-history");
+    table("options", ["Day", "15-minute slots", "Contracts", "Rows", "Rows with Greeks"],
+      s.options.map(o => [o.day, o.slots, o.contracts, o.rows, o.with_greeks]),
+      "Nothing saved yet. The recorder saves during market hours.");
+    table("runs", ["Started (IST)", "Instrument", "Candles of", "Result", "New", "Revised", "Rejected", "Error"],
+      s.runs.map(r => [when(r.started), r.instrument, r.timeframe, r.status, r.new, r.revised, r.rejected, r.error]),
+      "No downloads yet.");
+    const c = await get("/api/data/check");
+    document.getElementById("verdict").textContent = c.passed
+      ? "The stored data passed the check." : "The stored data has gaps. See the check results.";
+    table("issues", ["Instrument", "Candles of", "Day", "Problem", "Detail"],
+      c.issues.map(i => [i.instrument, i.timeframe, i.day, c.counts[i.kind].meaning, i.detail]), "No problems found.");
+  } catch (e) {
+    document.getElementById("verdict").textContent = "Could not read the database. See what is wrong with: docker compose ps";
+  }
+})();
+</script></html>
