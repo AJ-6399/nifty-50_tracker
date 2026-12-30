@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import logging
+from contextlib import contextmanager
 from datetime import date, datetime
 from functools import lru_cache
 
 from sqlalchemy import (BigInteger, Date, DateTime, Float, ForeignKey, Integer, Numeric, String, Text,
-                        UniqueConstraint, create_engine, func)
+                        UniqueConstraint, create_engine, func, select)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from .config import database_url
+
+
+log = logging.getLogger(__name__)
 
 
 class Base(DeclarativeBase):  # SQLAlchemy collects every table that inherits from this
@@ -114,6 +119,23 @@ class BacktestSignal(Base):
     level: Mapped[float] = mapped_column(Float)
     result: Mapped[str] = mapped_column(String(10))                # success, failed or open
     details: Mapped[dict] = mapped_column(JSONB)                   # context, movement and trade
+
+
+DOWNLOAD_LOCK = 50_0915  # any fixed number; it names the lock
+
+
+@contextmanager
+def one_download(db):
+    """Only one download at a time, also across containers. Two at once would double the pace
+    of requests, and the provider would refuse some of them."""
+    with db.get_bind().connect().execution_options(isolation_level="AUTOCOMMIT") as c:  # PostgreSQL drops the lock if this connection dies
+        if not c.scalar(select(func.pg_try_advisory_lock(DOWNLOAD_LOCK))):
+            log.info("Another download is running. Waiting for it to finish.")
+            c.execute(select(func.pg_advisory_lock(DOWNLOAD_LOCK)))
+        try:
+            yield
+        finally:
+            c.execute(select(func.pg_advisory_unlock(DOWNLOAD_LOCK)))
 
 
 @lru_cache  # build the connection pool once, then reuse it

@@ -32,3 +32,9 @@ def db():
 def reports_folder(tmp_path, monkeypatch):
     """Reports made by tests go to a temporary folder."""
     monkeypatch.setenv("NIFTY_REPORTS_DIR", str(tmp_path / "reports"))
+
+
+@pytest.fixture(autouse=True)
+def own_lock(monkeypatch):
+    """Tests share the database with the app, so they use a lock of their own."""
+    monkeypatch.setattr("nifty_app.db.DOWNLOAD_LOCK", uuid.uuid4().int % 2**62)

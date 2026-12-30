@@ -1,14 +1,16 @@
+import threading
 from datetime import date, datetime, timedelta
 
 import httpx
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from nifty_app.config import IST, market_calendar, settings
-from nifty_app.db import Candle, FetchRun
+from nifty_app.db import Candle, FetchRun, one_download
 from nifty_app.loader import is_sane, load
 from nifty_app.providers.angel_one import AngelOneProvider
-from nifty_app.providers.base import AccountError, Bar, LoginError, ProviderError
+from nifty_app.providers.base import AccountError, Bar, LoginError, ProviderError, RateLimited
 from nifty_app.quality import check, expected_hours
 
 from .fake_angel import FakeAngel
@@ -56,6 +58,53 @@ def test_retries_rate_limit_and_renews_expired_session():
                   httpx.Response(200, json={"status": False, "message": "Invalid Token", "errorCode": "AG8001"})]
     assert ask(provider(fake))
     assert fake.logins == 2
+
+
+TOO_FAST = "Access denied because of exceeding access rate"
+
+
+@pytest.mark.parametrize("reply", [
+    httpx.Response(403, text=TOO_FAST), httpx.Response(429, text=""),
+    httpx.Response(200, json={"status": False, "message": "Too many requests", "errorcode": "AB1021"})])
+def test_waits_longer_and_goes_on_more_slowly_when_told_to(reply):
+    fake, waits = FakeAngel(CAL), []
+    fake.queue = [reply] * 4
+    p = AngelOneProvider(CONF["angel_one"], CRED, httpx.MockTransport(fake), sleep=waits.append)
+    assert ask(p) and [w for w in waits if w in (5, 10, 20, 40)] == [5, 10, 20, 40]
+    slow = p._gap
+    assert slow > 4 * p._usual_gap
+    for _ in range(100):
+        ask(p)
+    assert p._gap == p._usual_gap  # back to normal once the replies are fine
+
+
+def test_stops_when_the_limit_never_clears():
+    fake = FakeAngel(CAL)
+    fake.queue = [httpx.Response(403, text=TOO_FAST)] * 50
+    with pytest.raises(RateLimited):
+        ask(provider(fake))
+    assert len(fake.queue) == 43  # one request and six more, not five times that
+
+
+def test_a_refused_pace_is_not_a_wrong_login():
+    fake, replies = FakeAngel(CAL), [httpx.Response(403, text=TOO_FAST)] * 2
+    provider(lambda request: replies.pop() if replies else fake(request)).check_login()
+    assert fake.logins == 1
+
+
+def test_only_one_download_runs_at_a_time(db):
+    order = []
+
+    def second():
+        with Session(db.get_bind()) as other, one_download(other):
+            order.append("second")
+    with one_download(db):
+        thread = threading.Thread(target=second)
+        thread.start()
+        thread.join(0.5)
+        order.append("first")
+    thread.join(5)
+    assert order == ["first", "second"]
 
 
 def test_gives_up_with_the_reason():

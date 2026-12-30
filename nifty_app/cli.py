@@ -27,7 +27,7 @@ def check_login(_):
 
 def load_history(args):
     conf, cal, provider = settings(), market_calendar(), get_provider()  # load once, use for every instrument
-    with database.session() as s:  # "with" closes the connection even after an error
+    with database.session() as s, database.one_download(s):  # "with" closes the connection even after an error
         for code in conf["instruments"]:
             for tf in conf["history"]["timeframes"]:  # hourly, then daily
                 run = load(s, provider, conf, cal, code, tf, full=args.full)
