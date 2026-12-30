@@ -17,6 +17,10 @@ class LoginError(ProviderError):  # separate, because retrying a login is risky
     pass
 
 
+class RateLimited(ProviderError):
+    """The provider still refuses after several waits, because it was asked too often."""
+
+
 class AccountError(ProviderError):  # the account itself is blocked, so trying again can't help
     pass
 

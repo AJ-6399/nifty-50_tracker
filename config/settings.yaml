@@ -45,7 +45,7 @@ angel_one:
   base_url: "https://apiconnect.angelone.in"
   contract_list_url: "https://margincalculator.angelone.in/OpenAPI_File/files/OpenAPIScripMaster.json"
   timeout_seconds: 20
-  requests_per_minute: 60  # published figures differ (80 to 180), so stay below them all
+  requests_per_minute: 60  # the published limit is 180, but users report refusals far below it
   max_retries: 5
   # Angel One has been reported to cut replies at 500 candles, so each
   # request asks for a period that stays well under that.
