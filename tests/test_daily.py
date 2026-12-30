@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 from contextlib import nullcontext
 from datetime import date, datetime, time, timedelta
 from functools import cache
@@ -250,6 +251,43 @@ def test_a_failure_is_tried_again(db):
     fake.broken = 5  # one candle request, with all of its own retries
     run_until(fake, job, at(MONDAY, "15:40"))
     assert len(saved_times(db, MONDAY)) == 26
+
+
+def candle_requests(fake):
+    """How often the 15-minute candles of each option were asked for."""
+    return Counter(b["symboltoken"] for _, name, b in fake.calls
+                   if name == "getCandleData" and b["interval"] == "FIFTEEN_MINUTE" and b["symboltoken"] in fake.contracts)
+
+
+def test_continues_where_a_refused_fetch_stopped(db):
+    fake, job = build(db, at(MONDAY, "15:31"))
+    job.provider._http._transport = httpx.MockTransport(lambda r: (  # refuses everything for a while after 60 requests
+        httpx.Response(403, text="Access denied because of exceeding access rate")
+        if len(fake.calls) >= 60 and fake.now < at(MONDAY, "15:33") else fake(r)))
+    run_until(fake, job, at(MONDAY, "15:50"))
+    assert len(saved_times(db, MONDAY)) == 26 and reports()[0] == ("2026-12-28", "final")
+    asked = candle_requests(fake)
+    assert len(asked) > 50 and max(asked.values()) == 1  # nothing was fetched twice
+
+
+def test_the_final_fetch_asks_only_for_what_is_missing(db):
+    fake, job = build(db, at(MONDAY, "15:15:20"))
+    job.run()
+    before, fake.calls, fake.now = len(candle_requests(fake)), [], at(MONDAY, "15:31")
+    job.run()
+    assert len(candle_requests(fake)) < before / 2 and len(saved_times(db, MONDAY)) == 26
+    short = db.execute(select(OptionSnapshot.contract_id).where(OptionSnapshot.slot >= at(MONDAY, "00:00"))
+                       .group_by(OptionSnapshot.contract_id).having(func.count() != 26)).all()
+    assert short == []
+
+
+def test_refused_open_interest_does_not_hold_up_the_prices(db):
+    fake, job = build(db, at(MONDAY, "15:31"))
+    refused = []
+    job.provider._http._transport = httpx.MockTransport(lambda r: (
+        refused.append(r) or httpx.Response(403, text="exceeding access rate") if r.url.path.endswith("getOIData") else fake(r)))
+    job.run()
+    assert len(saved_times(db, MONDAY)) == 26 and len(refused) == 9  # three options, three requests each
 
 
 @pytest.mark.parametrize("problem", ["login", "dormant"])

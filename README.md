@@ -52,6 +52,9 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
   needs one new class, and nothing else changes.
 - **No duplicates.** The database key is instrument, timeframe and start time, so the same
   candle can't be stored twice. Downloads can be stopped and repeated.
+- **Patient with the provider.** When it answers that requests come too fast, the app waits longer each time
+  and goes on more slowly. A fetch that was cut short continues where it stopped, and only one download
+  runs at a time, also across containers.
 - **No unfinished candles.** A candle is stored only after it has closed.
 - **Nothing is assumed complete.** The data check compares stored candles with the market
   calendar and lists each gap.

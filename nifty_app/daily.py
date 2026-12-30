@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .backtest import DataNotReady, refresh
 from .config import IST, MarketCalendar
+from .db import one_download
 from .loader import load
 from .options import recorded_days
 from .providers.base import AccountError, LoginError, MarketDataProvider, ProviderError
@@ -22,7 +23,7 @@ from .recorder import fetch_days, last_success, record_live, slots
 from .reports import create, saved
 
 log = logging.getLogger(__name__)
-TRIES, PAUSE = 3, 180  # attempts for each planned fetch, and seconds between them
+TRIES, PAUSE = 5, 180  # attempts for each planned fetch, and seconds between them
 REPORT_DAYS = 7         # recent days that should have a final report
 PROBLEMS = (ProviderError, httpx.HTTPError, SQLAlchemyError)
 
@@ -36,9 +37,9 @@ class DailyJob:
 
     def run(self) -> list[str]:
         """One complete fetch. Raises when the options, the part that can't be fetched later, failed."""
-        now, opt = self.now(), self.conf["options"]
-        report = []
-        with self.session() as db:
+        opt, report = self.conf["options"], []
+        with self.session() as db, one_download(db):
+            now = self.now()  # after waiting for another download
             contracts = self.provider.option_contracts(opt["underlying"])
             passed = [s for s in slots(now.date(), self.cal, opt["interval_minutes"]) if s <= now]
             if passed and now - passed[-1] < timedelta(minutes=opt["interval_minutes"]):  # the market is open or just closed

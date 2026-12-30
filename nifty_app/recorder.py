@@ -115,6 +115,14 @@ def last_success(db) -> datetime | None:
     return last.astimezone(IST) if last else None
 
 
+def stored_counts(db, begin: datetime, now: datetime) -> dict[tuple, int]:
+    """How many moments are stored for each contract in this period."""
+    rows = db.execute(select(OptionContract.expiry, OptionContract.strike, OptionContract.right, func.count())
+                      .join(OptionSnapshot).where(OptionSnapshot.slot >= begin, OptionSnapshot.slot <= now)
+                      .group_by(OptionContract.id))
+    return {(expiry, float(strike), right): n for expiry, strike, right, n in rows}
+
+
 def fetch_days(db, provider: MarketDataProvider, conf: dict, cal: MarketCalendar, contracts: list[Contract],
                now: datetime) -> str:
     """Fetch every 15-minute price since the last complete day, for contracts that haven't expired."""
@@ -134,10 +142,19 @@ def fetch_days(db, provider: MarketDataProvider, conf: dict, cal: MarketCalendar
             spot = at_slots(index, step, cal)
             chosen = choose(contracts, min(b.low for b in index), max(b.high for b in index), now.date(),
                             opt["expiries"], opt["strikes_each_side"])
+            stored, oi_failures = stored_counts(db, begin, now), 0
             for c in chosen:
+                if stored.get((c.expiry, c.strike, c.right), 0) >= len(spot):
+                    continue                                         # an earlier try that was cut short got this one
                 bars = done(provider.candles({"exchange": opt["exchange"], "token": c.token, "has_volume": True},
                                              timeframe, begin, now))
-                oi = _open_interest(provider, opt["exchange"], c, timeframe, begin, now) if bars else {}
+                oi = None
+                if bars and oi_failures < 3:                         # useful but not essential, so it may not hold up the prices
+                    oi = _open_interest(provider, opt["exchange"], c, timeframe, begin, now)
+                    oi_failures = oi_failures + 1 if oi is None else 0
+                    if oi_failures == 3:
+                        log.warning("Open interest failed three times in a row, so the rest is saved without it")
+                oi = oi or {}
                 rows = [(c, dict(slot=slot, captured_at=slot, feed_time=None, spot=spot[slot][0], ltp=price, bid=None,
                                  ask=None, volume=volume, oi=oi.get(slot - step), iv=None, delta=None, gamma=None,
                                  theta=None, vega=None, greeks_source=None, source="candle", raw={"from": "candle"}))
@@ -145,7 +162,7 @@ def fetch_days(db, provider: MarketDataProvider, conf: dict, cal: MarketCalendar
                 run.received += len(bars)
                 run.inserted += save(db, opt["underlying"], rows)
                 db.commit()                                          # keep each contract, in case a later one fails
-            if not run.received:
+            if not run.received and not stored:
                 raise ProviderError("NIFTY has candles but none of its options do")
         close = datetime.combine(now.date(), cal.close, IST)
         if now >= close and cal.session_kind(now.date()) == "full" and (not index or close not in spot):
@@ -161,14 +178,14 @@ def fetch_days(db, provider: MarketDataProvider, conf: dict, cal: MarketCalendar
     return f"{run.received} candles since {first:%d %b}, {run.inserted} prices new or changed"
 
 
-def _open_interest(provider, exchange, contract, timeframe, begin, now) -> dict[datetime, int]:
+def _open_interest(provider, exchange, contract, timeframe, begin, now) -> dict[datetime, int] | None:
     try:
         return provider.open_interest(exchange, contract.token, timeframe, begin, now)
     except (AccountError, LoginError):
         raise
-    except (ProviderError, httpx.HTTPError) as e:  # useful but not essential
+    except (ProviderError, httpx.HTTPError) as e:
         log.warning("No open interest for %s: %s", contract.symbol, e)
-        return {}
+        return None
 
 
 # Storing
