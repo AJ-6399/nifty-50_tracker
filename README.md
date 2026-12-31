@@ -40,6 +40,7 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
 | `nifty_app/recorder.py` | turns 15-minute candles and live quotes into saved option prices |
 | `nifty_app/pricing.py` | option prices, implied volatility and Greeks (Black-Scholes) |
 | `nifty_app/options.py` | compares options through the day and the expiry week |
+| `nifty_app/assistant/` | the chat on the options page: reads a question, then calculates the answer |
 | `nifty_app/strategies/` | round levels, chart patterns, previous day high and low |
 | `nifty_app/backtest.py` | judges each signal and calculates the statistics |
 | `nifty_app/overview.py` | what the market looks like now, and whether a result beats chance |
@@ -80,6 +81,10 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
 - **Expiry days come from the exchange's contract list.** The Tuesday rule in the settings only checks it.
 - **Index volume.** An index isn't traded and has no volume. The NIFTYBEES ETF stands in for it,
   set by `volume_instrument`.
+- **The chat calculates, it doesn't guess.** A question becomes a fixed set of fields (topic, measure, option, time),
+  and the answer is worked out from the saved prices. A question that doesn't fit the fields is out of bounds.
+- **An outside service is optional.** With a Gemini key it helps to read freely worded questions. It gets the
+  question only, never prices, and its reply is checked. Without it, or when it fails, fixed rules read the question.
 - **Market data only.** There is no code that places orders.
 - **One guarded door.** On the internet, only the `website` container is reachable. It asks for a login before
   anything else, API included, and the database has no public port.

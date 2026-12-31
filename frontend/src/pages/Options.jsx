@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { LinesChart } from "../charts.jsx";
 import { clock, day, num, pct, useData } from "../lib.js";
 import { Card, Choice, Table, Title, Waiting } from "../ui.jsx";
+import OptionsChat from "./OptionsChat.jsx";
 
 const COLOURS = { ATM: "c1", OTM1: "c2", OTM2: "c3", OTM3: "c4" };  // one for each distance; puts are dashed
 const MEASURES = [["premium", "Premium", 2], ["theta", "Theta: rupees lost per day", 1], ["vega", "Vega: rupees per point of IV", 2],
@@ -23,6 +24,7 @@ export default function Options() {
       </div>
       {report.data ? <Day key={`${date}${expiry}`} report={report.data} />
         : report.error?.status === 404 ? <p>This expiry wasn't recorded on that day.</p> : <Waiting error={report.error} />}
+      <OptionsChat day={date} expiry={expiry} />
     </>
   );
 }

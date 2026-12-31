@@ -19,6 +19,7 @@ from ..quality import check, summary
 from ..reports import NAME, folder, saved
 from ..status import coverage, option_days, recent_runs
 from ..strategies import STRATEGIES
+from .chat import router as chat_router
 
 PAGES = Path(__file__).with_name("static")  # built from frontend/ when the image is made
 
@@ -137,6 +138,8 @@ def report_file(name: str):
         raise HTTPException(404, f"No report {name}")
     return FileResponse(path, filename=name)
 
+
+app.include_router(chat_router)
 
 # The pages. This comes last, because the first matching address wins.
 

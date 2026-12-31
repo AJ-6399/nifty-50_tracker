@@ -5,7 +5,7 @@ x-app: &app
   build: .
   image: nifty-app
   env_file: .env                 # Angel One details, only on this computer
-  environment:
+  environment: &environment
     DATABASE_URL: postgresql+psycopg://nifty:${POSTGRES_PASSWORD:?Run ./scripts/prepare.sh first}@db:5432/nifty
   volumes:
     - ./config:/app/config:ro    # edit settings here, then: docker compose restart
@@ -39,6 +39,9 @@ services:
   web:
     <<: *app
     env_file: []                 # the pages never need the Angel One details, so they don't get them
+    environment:
+      <<: *environment
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}   # optional: lets the options chat read freely worded questions
     command: ["serve", "--host", "0.0.0.0"]
     ports:
       - "127.0.0.1:8000:8000"    # reachable from this computer only

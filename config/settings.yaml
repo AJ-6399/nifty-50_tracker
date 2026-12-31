@@ -41,6 +41,11 @@ options:
     change_percent: 0.3    # first to last recorded price
     range_percent: 0.8     # lowest to highest recorded price
 
+assistant:                 # the chat on the options page; it uses this service only when GEMINI_API_KEY is set
+  base_url: "https://generativelanguage.googleapis.com/v1beta"
+  model: gemini-3.8-flash
+  timeout_seconds: 12      # after this the built-in rules read the question
+
 angel_one:
   base_url: "https://apiconnect.angelone.in"
   contract_list_url: "https://margincalculator.angelone.in/OpenAPI_File/files/OpenAPIScripMaster.json"
