@@ -61,9 +61,10 @@ const PARTS = [
   ["Options and their Greeks", "Premium, theta, gamma, vega, implied volatility and open interest for the at-the-money strike and three strikes on each side, every 15 minutes. See which contract decayed most, and whether time, volatility or NIFTY itself moved the premium."],
   ["Three strategies, tested on three years", "Round numbers with the 100-hour average, head and shoulders and flags, and the previous day's high and low. Every signal is drawn on the hourly chart with its result."],
   ["A comparison with chance", "Each success rate stands beside the rate of simply entering at every hour. A strategy is called better only when luck can't easily explain the difference."],
-  ["Excel reports", "One workbook for each trading day, with its charts, ready to download."],
+  ["Excel reports", "One workbook for NIFTY and one for its options, for each trading day and each expiry week, with their charts."],
+  ["Questions about options", "Ask when gamma was highest or which option decayed most, and get the answer from the saved prices."],
 ];
-const DAY = [["15:15", "The day is fetched", "One download brings the whole day's prices."], ["15:31", "The report is finished", "After the close, the last candle is added and the final Excel file is written."], ["Evening", "You look at it", "Log in from a phone or computer and go through the day."]];
+const DAY = [["15:15", "The day is fetched", "One download brings the whole day's prices."], ["15:31", "The reports are finished", "After the close, the last candle is added and the final Excel files are written."], ["Evening", "You look at it", "Log in from a phone or computer and go through the day."]];
 
 export default function Home() {
   const { user } = useSession();
@@ -84,7 +85,7 @@ export default function Home() {
       <main className="mx-auto max-w-6xl px-5 py-16">
         <section>
           <h2 className="wide text-2xl font-bold sm:text-3xl">What you can look at</h2>
-          <dl className="mt-8 grid gap-x-14 gap-y-9 md:grid-cols-2">
+          <dl className="mt-8 grid gap-x-14 gap-y-9 md:grid-cols-2 lg:grid-cols-6 [&>*]:lg:col-span-2 [&>:nth-child(-n+2)]:lg:col-span-3">
             {PARTS.map(([name, text]) => <div key={name}><dt className="text-lg font-semibold">{name}</dt><dd className="mt-2 max-w-prose text-muted">{text}</dd></div>)}
           </dl>
         </section>
