@@ -121,6 +121,25 @@ class BacktestSignal(Base):
     details: Mapped[dict] = mapped_column(JSONB)                   # context, movement and trade
 
 
+class Account(Base):
+    """Someone who may log in to the website."""
+    __tablename__ = "accounts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(40), unique=True)  # always in small letters
+    password_hash: Mapped[str] = mapped_column(String(200))     # can check a password but can't reveal it
+    role: Mapped[str] = mapped_column(String(10))               # admin or viewer
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_login: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class LoginSession(Base):
+    """One logged-in browser."""
+    __tablename__ = "login_sessions"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 DOWNLOAD_LOCK = 50_0915  # any fixed number; it names the lock
 
 

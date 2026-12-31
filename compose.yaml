@@ -45,7 +45,8 @@ services:
     depends_on:
       migrate: {condition: service_completed_successfully}
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/api/health', timeout=4)"]
+      # /api/session exists only in versions that ask for a login, so the website never starts in front of an older one
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/api/session', timeout=4)"]
       interval: 15s
       timeout: 5s
       retries: 4
@@ -54,10 +55,8 @@ services:
   website:                       # the only part that the internet can reach, and only when it is switched on
     image: caddy:2-alpine
     profiles: [website]          # COMPOSE_PROFILES in .env switches it on
-    environment:                 # just these three values, not the whole .env
+    environment:                 # just this value, not the whole .env
       WEBSITE_ADDRESS: ${WEBSITE_ADDRESS:-}
-      WEBSITE_USER: ${WEBSITE_USER:-}
-      WEBSITE_PASSWORD_HASH: ${WEBSITE_PASSWORD_HASH:-}
     ports:
       - "80:80"                  # proves who owns the address, and sends visitors on to HTTPS
       - "443:443"

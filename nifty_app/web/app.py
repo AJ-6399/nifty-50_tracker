@@ -19,11 +19,15 @@ from ..quality import check, summary
 from ..reports import NAME, folder, saved
 from ..status import coverage, option_days, recent_runs
 from ..strategies import STRATEGIES
+from .auth import guard
+from .auth import router as login
 
 PAGES = Path(__file__).with_name("static")  # built from frontend/ when the image is made
 
 app = FastAPI(title="NIFTY app")  # also creates interactive API docs at /docs
 app.add_middleware(GZipMiddleware, minimum_size=2000)  # compresses long answers, such as the chart
+app.middleware("http")(guard)  # asks for the login before anything under /api/ runs
+app.include_router(login)
 
 
 @app.get("/api/overview")

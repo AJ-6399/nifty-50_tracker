@@ -38,3 +38,12 @@ def reports_folder(tmp_path, monkeypatch):
 def own_lock(monkeypatch):
     """Tests share the database with the app, so they use a lock of their own."""
     monkeypatch.setattr("nifty_app.db.DOWNLOAD_LOCK", uuid.uuid4().int % 2**62)
+
+
+@pytest.fixture(autouse=True)
+def signed_in(request, monkeypatch):
+    """Tests call the API as an admin, except those marked real_login."""
+    from nifty_app.web import auth
+    auth._failures.clear()
+    if "real_login" not in request.keywords:
+        monkeypatch.setattr(auth, "current_user", lambda _: auth.User(0, "tester", "admin"))

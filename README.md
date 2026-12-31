@@ -22,7 +22,7 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
 | `db` | PostgreSQL, with its data in a named volume |
 | `migrate` | creates or updates the tables, then exits |
 | `web` | dashboard and API on http://localhost:8000, API docs at `/docs` |
-| `website` | optional: puts the pages on the internet with HTTPS and a login (Caddy) |
+| `website` | optional: puts the pages on the internet with HTTPS (Caddy) |
 | `recorder` | fetches the whole day and writes the report at 15:15 and 15:31, and sleeps in between |
 | `cli` | runs single commands, such as `load-history` |
 | `test` | runs the tests |
@@ -32,7 +32,7 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
 | `config/settings.yaml` | instruments, history length, options and provider settings |
 | `config/strategies.yaml` | the rules of the three strategies and how signals are judged |
 | `config/market_calendar.yaml` | holidays and special sessions |
-| `config/Caddyfile` | the website's HTTPS, login and security headers |
+| `config/Caddyfile` | the website's HTTPS and security headers |
 | `nifty_app/providers/` | data providers; `base.py` is what each must offer |
 | `nifty_app/loader.py` | downloads and stores candles |
 | `nifty_app/quality.py` | finds gaps |
@@ -44,6 +44,8 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
 | `nifty_app/backtest.py` | judges each signal and calculates the statistics |
 | `nifty_app/overview.py` | what the market looks like now, and whether a result beats chance |
 | `nifty_app/reports.py` | the Excel report with its ten sheets |
+| `nifty_app/accounts.py` | accounts, passwords and login sessions |
+| `nifty_app/web/auth.py` | the login, and the guard in front of the API |
 | `nifty_app/web/app.py` | the API, which also serves the finished pages |
 | `frontend/` | the pages, in React |
 | `migrations/` | database changes, in order |
@@ -81,10 +83,14 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
 - **Index volume.** An index isn't traded and has no volume. The NIFTYBEES ETF stands in for it,
   set by `volume_instrument`.
 - **Market data only.** There is no code that places orders.
-- **One guarded door.** On the internet, only the `website` container is reachable. It asks for a login before
-  anything else, API included, and the database has no public port.
+- **One guarded door.** On the internet, only the `website` container is reachable, and the database has no public port.
+- **Closed unless listed as open.** Visitors see the home page and the login. One guard runs before every request and
+  refuses each address of the API without a login, so a new address is protected without extra code. A test calls them all.
+- **Two roles.** A viewer reads the market pages. An admin also sees the data status, the API docs and the accounts.
+  Nobody can sign up; an admin creates each account.
+- **Logins that are hard to steal.** Passwords are stored as salted scrypt hashes and session tokens as fingerprints. The cookie
+  can't be read by scripts or sent by other sites, and ten wrong passwords from one address stop it for 15 minutes.
 - **Least privilege.** The containers that answer visitors never receive the Angel One details.
-  The website's password is stored only as a bcrypt hash.
 - **Secrets stay out.** Login details live in `.env`, which Git and the Docker image both ignore.
 
 ## Known limits

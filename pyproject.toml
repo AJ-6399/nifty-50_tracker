@@ -32,6 +32,7 @@ include = ["nifty_app*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["real_login: the test logs in like a visitor"]
 
 [tool.setuptools.package-data]
 nifty_app = ["web/static/**/*"]

@@ -5,10 +5,12 @@ import argparse
 import logging
 import sys
 from datetime import date, datetime
+from getpass import getpass
 
 import httpx
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
+from . import accounts
 from . import db as database
 from .backtest import DataNotReady, run
 from .config import IST, ConfigError, market_calendar, settings, strategy_rules
@@ -116,6 +118,23 @@ def collect_daily(args):
         job.run_forever()
 
 
+def account(args):
+    """Creates an account, or gives an existing one a new password and role."""
+    password = getpass("Password, at least 12 characters (nothing shows as you type): ")
+    if password != getpass("The same password again: "):
+        print("The two passwords differ. Nothing was changed.")
+        return 1
+    role = "viewer" if args.viewer else "admin"
+    with database.session() as s:
+        if found := accounts.find(s, args.name):
+            accounts.set_password(s, found, password)  # also logs it out everywhere
+            found.role = role
+        else:
+            found = accounts.add(s, args.name, password, role)
+        s.commit()
+        print(f"{found.name} can now log in as {found.role}.")
+
+
 def serve(args):
     import uvicorn  # the web server that runs the FastAPI app
     uvicorn.run("nifty_app.web.app:app", host=args.host, port=args.port)
@@ -132,6 +151,7 @@ def main(argv=None):
         ("options-report", options_report, "show how the recorded options moved"),
         ("report", make_report, "write the Excel report for one day"),
         ("collect-daily", collect_daily, "fetch the whole day near the close and write the Excel report"),
+        ("account", account, "create a login for the pages, or change its password"),
         ("serve", serve, "open the app at http://localhost:8000"),
     ]:
         p = sub.add_parser(name, help=text)
@@ -145,6 +165,9 @@ def main(argv=None):
             p.add_argument("--day", type=date.fromisoformat, help="for example 2026-12-30; the latest by default")
         if name == "collect-daily":
             p.add_argument("--once", action="store_true", help="fetch now, then stop")
+        if name == "account":
+            p.add_argument("name", help="the user name")
+            p.add_argument("--viewer", action="store_true", help="may read the market pages only")
         if name == "serve":
             p.add_argument("--host", default="127.0.0.1")
             p.add_argument("--port", type=int, default=8000)
@@ -155,7 +178,7 @@ def main(argv=None):
     logging.getLogger("httpx").setLevel(logging.WARNING)  # hide one line for each web request
     try:
         sys.exit(args.func(args) or 0)  # run the chosen command; None means success
-    except (ConfigError, ProviderError, DataNotReady) as e:  # expected problems: show one line, not a traceback
+    except (ConfigError, ProviderError, DataNotReady, accounts.AccountError) as e:  # expected problems: show one line, not a traceback
         sys.exit(f"Error: {e}")
     except httpx.TransportError as e:
         sys.exit(f"Error: could not reach Angel One ({type(e).__name__}). Check your connection.")
