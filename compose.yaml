@@ -38,6 +38,7 @@ services:
 
   web:
     <<: *app
+    env_file: []                 # the pages never need the Angel One details, so they don't get them
     command: ["serve", "--host", "0.0.0.0"]
     ports:
       - "127.0.0.1:8000:8000"    # reachable from this computer only
@@ -49,6 +50,24 @@ services:
       timeout: 5s
       retries: 4
     restart: unless-stopped
+
+  website:                       # the only part that the internet can reach, and only when it is switched on
+    image: caddy:2-alpine
+    profiles: [website]          # COMPOSE_PROFILES in .env switches it on
+    environment:                 # just these three values, not the whole .env
+      WEBSITE_ADDRESS: ${WEBSITE_ADDRESS:-}
+      WEBSITE_USER: ${WEBSITE_USER:-}
+      WEBSITE_PASSWORD_HASH: ${WEBSITE_PASSWORD_HASH:-}
+    ports:
+      - "80:80"                  # proves who owns the address, and sends visitors on to HTTPS
+      - "443:443"
+    volumes:
+      - ./config/Caddyfile:/etc/caddy/Caddyfile:ro
+      - website-data:/data       # certificates, kept so that a restart doesn't request new ones
+    depends_on:
+      web: {condition: service_healthy}
+    restart: unless-stopped
+    logging: *logging
 
   recorder:
     <<: *app
@@ -76,3 +95,4 @@ services:
 volumes:
   reports:
   db-data:
+  website-data:

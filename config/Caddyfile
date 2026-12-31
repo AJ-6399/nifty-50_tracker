@@ -1,0 +1,22 @@
+# The website's front door. It answers the internet, asks for the login and passes visitors on to the app.
+{
+	admin off # no remote control of this server
+	servers {
+		protocols h1 h2 # only TCP is published, so HTTP/3 stays off
+	}
+}
+
+# Naming the site makes Caddy get and renew its HTTPS certificate.
+{$WEBSITE_ADDRESS} {
+	basic_auth {
+		{$WEBSITE_USER} {$WEBSITE_PASSWORD_HASH} # a hash can check a password but can't reveal it
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000" # browsers then refuse plain HTTP
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY # no other site may embed the pages
+		X-Robots-Tag "noindex, nofollow" # keeps the site out of search results
+		Referrer-Policy same-origin
+	}
+	reverse_proxy web:8000 # "web" is the app's container on the private Docker network
+}

@@ -5,7 +5,7 @@ for backtesting, and the 15-minute prices of NIFTY options with their Greeks.
 The results appear in a dashboard with charts and in a daily Excel report.
 
 **Stack:** Python, FastAPI, PostgreSQL, SQLAlchemy, Alembic, XlsxWriter, React,
-Tailwind CSS, TradingView Lightweight Charts, Docker Compose, pytest
+Tailwind CSS, TradingView Lightweight Charts, Docker Compose, Caddy, pytest
 
 ## How it fits together
 
@@ -22,6 +22,7 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
 | `db` | PostgreSQL, with its data in a named volume |
 | `migrate` | creates or updates the tables, then exits |
 | `web` | dashboard and API on http://localhost:8000, API docs at `/docs` |
+| `website` | optional: puts the pages on the internet with HTTPS and a login (Caddy) |
 | `recorder` | fetches the whole day and writes the report at 15:15 and 15:31, and sleeps in between |
 | `cli` | runs single commands, such as `load-history` |
 | `test` | runs the tests |
@@ -31,6 +32,7 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
 | `config/settings.yaml` | instruments, history length, options and provider settings |
 | `config/strategies.yaml` | the rules of the three strategies and how signals are judged |
 | `config/market_calendar.yaml` | holidays and special sessions |
+| `config/Caddyfile` | the website's HTTPS, login and security headers |
 | `nifty_app/providers/` | data providers; `base.py` is what each must offer |
 | `nifty_app/loader.py` | downloads and stores candles |
 | `nifty_app/quality.py` | finds gaps |
@@ -79,6 +81,10 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
 - **Index volume.** An index isn't traded and has no volume. The NIFTYBEES ETF stands in for it,
   set by `volume_instrument`.
 - **Market data only.** There is no code that places orders.
+- **One guarded door.** On the internet, only the `website` container is reachable. It asks for a login before
+  anything else, API included, and the database has no public port.
+- **Least privilege.** The containers that answer visitors never receive the Angel One details.
+  The website's password is stored only as a bcrypt hash.
 - **Secrets stay out.** Login details live in `.env`, which Git and the Docker image both ignore.
 
 ## Known limits
