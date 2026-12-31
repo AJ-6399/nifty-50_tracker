@@ -5,17 +5,15 @@ import re
 from datetime import date, datetime
 from pathlib import Path
 
-import xlsxwriter
-
 from .backtest import load_series, previous_day_ranges
 from .config import IST, ROOT, MarketCalendar, env
 from .options import day_report, expiry_week, recorded_days
 from .overview import latest_runs, market, patterns_since, signals_since, until, verdict
 from .strategies import STRATEGIES
+from .workbook import COLOURS, DOWN, NEUTRAL, UP, Workbook
 
-UP, DOWN, NEUTRAL = "#D5F2EC", "#FBDADA", "#FFF0C7"               # cell colours
-COLOURS = {"ATM": "#257DE0", "OTM1": "#F47230", "OTM2": "#00B894", "OTM3": "#F2A600"}  # one for each distance
-NAME = re.compile(r"nifty-(\d{4}-\d{2}-\d{2})-(final|provisional)\.xlsx")
+# A week is named after the expiry day that ends it, for example nifty-options-week-2026-12-22-final.xlsx.
+NAME = re.compile(r"nifty-(options-)?(week-)?(\d{4}-\d{2}-\d{2})-(final|provisional)\.xlsx")
 
 
 def folder() -> Path:
@@ -29,9 +27,21 @@ def saved() -> list[dict]:
     out = []
     for f in folder().glob("nifty-*.xlsx"):
         if m := NAME.fullmatch(f.name):
-            out.append({"name": f.name, "day": m[1], "kind": m[2], "size": f.stat().st_size,
+            out.append({"name": f.name, "subject": "options" if m[1] else "nifty", "period": "week" if m[2] else "day",
+                        "day": m[3], "kind": m[4], "size": f.stat().st_size,
                         "created": datetime.fromtimestamp(f.stat().st_mtime, IST)})
     return sorted(out, key=lambda r: (r["day"], r["created"]), reverse=True)
+
+
+def save(report: Workbook, name: str, final: bool) -> Path:
+    """Write the file under its final or provisional name. A final report replaces the provisional one."""
+    path = folder() / f"{name}-{'final' if final else 'provisional'}.xlsx"
+    part = path.with_suffix(".part")  # renamed at the end, so nobody downloads half a report
+    report.write(part)
+    part.replace(path)
+    if final:
+        (folder() / f"{name}-provisional.xlsx").unlink(missing_ok=True)
+    return path
 
 
 def words(kind: str) -> str:
@@ -43,10 +53,20 @@ def missing_data(s, options: dict | None, day: date, cal: MarketCalendar) -> lis
     """What a final report still needs. Empty means that the day is complete."""
     if cal.session_kind(day) != "full":
         return []
+    return missing_candles(s, day, cal) + missing_options(options, day, cal)
+
+
+def missing_candles(s, day: date, cal: MarketCalendar) -> list[str]:
     hours = [s.ts[i].astimezone(IST).strftime("%H:%M") for i in range(len(s)) if s.day(i) == day]
+    if cal.session_kind(day) != "full" or "15:15" in hours:
+        return []
+    return [f"hourly candles after {hours[-1]}" if hours else "all hourly candles"]
+
+
+def missing_options(options: dict | None, day: date, cal: MarketCalendar) -> list[str]:
     out = []
-    if "15:15" not in hours:
-        out.append(f"hourly candles after {hours[-1]}" if hours else "all hourly candles")
+    if cal.session_kind(day) != "full":
+        return out
     if not options:
         out.append("option prices")
     elif options["times"][-1].strftime("%H:%M") < cal.close.strftime("%H:%M"):
@@ -70,116 +90,41 @@ def create(db, conf: dict, rules: dict, cal: MarketCalendar, day: date | None = 
     if s.day(len(s) - 1) != day and not options:
         raise ValueError(f"Nothing is stored for {day}.")
     missing = missing_data(s, options, day, cal)
-    kind = "provisional" if missing else "final"
-    path = folder() / f"nifty-{day}-{kind}.xlsx"
-    part = path.with_suffix(".part")  # renamed at the end, so nobody downloads half a report
-    Report(db, conf, rules, cal, s, day, options, missing, now).write(part)
-    part.replace(path)
-    if kind == "final":
-        (folder() / f"nifty-{day}-provisional.xlsx").unlink(missing_ok=True)  # replaced by the final one
-    return path
+    return save(Report(db, conf, rules, cal, s, day, options, missing, now), f"nifty-{day}", final=not missing)
 
 
-class Report:
-    def __init__(self, db, conf, rules, cal, s, day, options, missing, now):
-        self.conf, self.rules, self.s, self.day, self.options, self.missing, self.now = conf, rules, s, day, options, missing, now
-        ranges = previous_day_ranges(db, conf["price_instrument"], cal)
-        self.first = next((i for i in range(len(s)) if s.day(i) == day), len(s))  # the day's first candle
-        self.signals = signals_since(s, ranges, rules, max(0, len(s) - 35))
-        self.patterns = patterns_since(s, rules, max(0, len(s) - 35))
+class Report(Workbook):
+    when, shown = "today", "last 10 trading days"  # words in the headings
+    candle_sheet = "100 MA Analysis"               # other sheets chart the candles that this one lists
+
+    def __init__(self, db, conf, rules, cal, s, day, options, missing, now, first_day: date | None = None):
+        self.conf, self.rules, self.s, self.day, self.options, self.missing = conf, rules, s, day, options, missing
+        self.ranges = previous_day_ranges(db, conf["price_instrument"], cal)
+        self.first = next((i for i in range(len(s)) if s.day(i) >= (first_day or day)), len(s))  # the first candle of the period
+        self.chart_from = max(0, len(s) - 70)
+        since = min(self.first, max(0, len(s) - 35))
+        self.signals = signals_since(s, self.ranges, rules, since)
+        self.patterns = patterns_since(s, rules, since)
         self.market = market(db, s, conf, rules, day)
         self.runs = {r.strategy: r for r in latest_runs(db)}
         self.week = expiry_week(db, options["expiry"], conf, cal) if options else []
+        self.describe(f"{day:%d %b %Y}", "PROVISIONAL" if missing else "FINAL", now)
+
+    def sheets(self) -> dict:
+        """The name of each sheet and what fills it, in the order of the workbook."""
+        return {"Daily Summary": self.summary, "Round Level Analysis": self.round_levels, "100 MA Analysis": self.moving_average,
+                "Pattern Recognition": self.chart_patterns, "Previous Day Levels": self.previous_day,
+                "Options CE": lambda sheet: self.contracts(sheet, "CE"), "Options PE": lambda sheet: self.contracts(sheet, "PE"),
+                "Greeks Comparison": self.greeks, "Historical Performance": self.history, "Strategy Comparison": self.comparison}
 
     def write(self, path: Path) -> None:
-        # Text such as "=1+1" must stay text, and an empty number must not break the file.
-        self.book = xlsxwriter.Workbook(path, {"strings_to_formulas": False, "nan_inf_to_errors": True, "in_memory": True})
-        self.styles, self.option_rows = {}, {}
-        names = ("Daily Summary", "Round Level Analysis", "100 MA Analysis", "Pattern Recognition", "Previous Day Levels",
-                 "Options CE", "Options PE", "Greeks Comparison", "Historical Performance", "Strategy Comparison")
-        sheets = {n: self.book.add_worksheet(n) for n in names}
-        self.moving_average(sheets["100 MA Analysis"])  # first, because other sheets chart its candles
-        self.round_levels(sheets["Round Level Analysis"])
-        self.chart_patterns(sheets["Pattern Recognition"])
-        self.previous_day(sheets["Previous Day Levels"])
-        self.contracts(sheets["Options CE"], "CE")
-        self.contracts(sheets["Options PE"], "PE")
-        self.greeks(sheets["Greeks Comparison"])
-        self.history(sheets["Historical Performance"])
-        self.comparison(sheets["Strategy Comparison"])
-        self.summary(sheets["Daily Summary"])
+        self.open(path)
+        self.option_rows = {}
+        sheets = [(self.book.add_worksheet(name), fill) for name, fill in self.sheets().items()]
+        # The candles come first and the summary last, because the summary charts what the others list.
+        for sheet, fill in sorted(sheets[1:], key=lambda x: x[0].get_name() != self.candle_sheet) + sheets[:1]:
+            fill(sheet)
         self.book.close()
-
-    # Building blocks
-
-    def style(self, **options):
-        key = tuple(sorted(options.items()))
-        if key not in self.styles:
-            self.styles[key] = self.book.add_format({"font_name": "Arial", "font_size": 10, **options})
-        return self.styles[key]
-
-    def start(self, sheet, title: str, note: str = "", widths=(24,)) -> int:
-        sheet.hide_gridlines(2)
-        sheet.set_column(0, 30, 13)
-        for i, w in enumerate(widths):
-            sheet.set_column(i, i, w)
-        sheet.set_landscape()
-        sheet.fit_to_pages(1, 0)
-        sheet.write(0, 0, title, self.style(bold=True, font_size=16))
-        status = "PROVISIONAL" if self.missing else "FINAL"
-        sheet.write(1, 0, f"{self.day:%d %b %Y}  |  {status}  |  created {self.now.astimezone(IST):%d %b %Y %H:%M} IST",
-                    self.style(font_color="#555555"))
-        if note:
-            sheet.write(2, 0, note, self.style(font_color="#555555", italic=True))
-        return 4
-
-    def heading(self, sheet, row: int, text: str) -> int:
-        sheet.write(row, 0, text, self.style(bold=True, font_size=12))
-        return row + 1
-
-    def table(self, sheet, row: int, heads: list[str], rows: list[list], formats: list[str | None], fills=None) -> int:
-        """Write a table and return the first free row, after a blank one. `fills` colours whole rows."""
-        def side(c):  # numbers on the right, text on the left with a small gap
-            return {"align": "right"} if formats[c] else {"indent": 1} if c else {}
-        sheet.set_row(row, 28)
-        for c, text in enumerate(heads):
-            sheet.write(row, c, text, self.style(bold=True, bg_color="#E8EDF3", bottom=1, text_wrap=True, valign="top", **side(c)))
-        for r, values in enumerate(rows, row + 1):
-            fill = {"bg_color": fills[r - row - 1]} if fills and fills[r - row - 1] else {}
-            for c, value in enumerate(values):
-                number = {"num_format": formats[c]} if formats[c] else {}
-                if isinstance(value, datetime):
-                    value = value.astimezone(IST).replace(tzinfo=None)  # Excel has no time zones
-                sheet.write(r, c, value, self.style(**number, **fill, **side(c)))  # an unknown value stays empty, also in charts
-        if not rows:
-            sheet.write(row + 1, 0, "None", self.style(font_color="#555555"))
-        return row + max(1, len(rows)) + 2
-
-    def chart(self, sheet, cell: tuple[int, int], title: str, series: list[dict], kind: str = "line", size=(720, 300),
-              number: str = "General", dates: str | None = None, start_at_zero: bool = False, **options) -> None:
-        chart = self.book.add_chart({"type": kind, **options})
-        for one in series:
-            chart.add_series(one)
-        self.finish(chart, title, number, dates, legend=len(series) > 1, flat=kind == "bar", start_at_zero=start_at_zero)
-        chart.set_size({"width": size[0], "height": size[1]})
-        sheet.insert_chart(*cell, chart)
-
-    def finish(self, chart, title: str, number: str, dates: str | None, legend: bool = True, flat: bool = False,
-               start_at_zero: bool = False) -> None:
-        chart.set_title({"name": title, "name_font": {"size": 12, "bold": True}, "overlay": False})
-        grid = {"visible": True, "line": {"color": "#E6E6E6"}}
-        if flat:  # horizontal bars: the names are on the vertical axis, with the first one on top
-            chart.set_x_axis({"num_font": {"size": 9}, "major_gridlines": grid, "line": {"none": True}})
-            chart.set_y_axis({"num_font": {"size": 9}, "reverse": True, "line": {"color": "#BFBFBF"}, "major_gridlines": {"visible": False}})
-            chart.set_legend({"position": "bottom"})
-            return
-        axis = {"num_font": {"size": 9}, "line": {"color": "#BFBFBF"}, "label_position": "low"}
-        if dates:  # as text, so that nights and weekends leave no holes
-            axis |= {"text_axis": True, "num_format": dates}
-        chart.set_x_axis(axis)
-        chart.set_y_axis({"num_font": {"size": 9}, "num_format": number, "major_gridlines": grid, "line": {"none": True},
-                          **({"min": 0} if start_at_zero else {})})
-        chart.set_legend({"position": "bottom"} if legend else {"none": True})
 
     def signal_table(self, sheet, row: int, rows: list[dict]) -> int:
         return self.table(sheet, row, ["Signal", "Time (IST)", "Expects", "Level", "Volume ratio", "Against 100 MA", "Result so far"], [
@@ -222,14 +167,13 @@ class Report:
     def today(self, *strategies: str, wanted=lambda kind: True) -> list[dict]:
         return [r for r in self.signals if r["i"] >= self.first and r["strategy"] in strategies and wanted(r["kind"])]
 
-    # The ten sheets
+    # The sheets
 
     def summary(self, sheet) -> None:
         m, row = self.market, self.start(sheet, "NIFTY 50 daily summary", widths=(26, 16))
-        text = ("PROVISIONAL: made before the day's data was complete. Still missing: " + "; ".join(self.missing) + "."
-                if self.missing else "FINAL: the day's data is complete.")
-        sheet.merge_range(row, 0, row, 7, text, self.style(bold=True, bg_color=NEUTRAL if self.missing else UP, border=1, border_color="#CCCCCC"))
-        row = self.heading(sheet, row + 2, "Market")
+        row = self.banner(sheet, row, "PROVISIONAL: made before the day's data was complete. Still missing: " + "; ".join(self.missing) + "."
+                          if self.missing else "FINAL: the day's data is complete.", good=not self.missing)
+        row = self.heading(sheet, row, "Market")
         before = m["previous_day"] or {}
         change = m["change_percent"]
         colour = {"up": UP, "down": DOWN}.get(m["trend"], NEUTRAL)
@@ -254,14 +198,14 @@ class Report:
             sheet.write(row, 1, f"{o['expiry']:%d %b %Y}", self.style(align="right"))
             row += 1
         self.candles(sheet, (6, 3))
-        row = self.heading(sheet, max(row, 44) + 1, "Signals today")
+        row = self.heading(sheet, max(row, 44) + 1, f"Signals {self.when}")
         row = self.signal_table(sheet, row, self.today(*STRATEGIES))
         row = self.heading(sheet, row, "Strategies over the backtest period")
         self.strategy_rows(sheet, row)
 
     def candles(self, sheet, cell: tuple[int, int]) -> None:
         """Hourly candles with the moving average, and the volume below them. The data is on the 100 MA sheet."""
-        name, (begin, end) = "100 MA Analysis", self.candle_rows
+        name, (begin, end) = self.candle_sheet, self.candle_rows
         times = [name, begin, 0, end, 0]
         chart, line = self.book.add_chart({"type": "stock"}), self.book.add_chart({"type": "line"})
         for label, c in (("Open", 1), ("High", 2), ("Low", 3), ("Close", 4)):
@@ -290,21 +234,19 @@ class Report:
         if m["ma"]:
             sheet.write(row, 0, f"NIFTY is {abs(m['price'] / m['ma'] - 1) * 100:.2f}% {'above' if m['price'] > m['ma'] else 'below'} the 100 MA, "
                                 f"which is {m['ma_trend'] or 'too new to have a direction'}.", self.style())
-        row = self.heading(sheet, row + 2, "Signals today")
+        row = self.heading(sheet, row + 2, f"Signals {self.when}")
         row = self.signal_table(sheet, row, self.today("round_levels", wanted=lambda k: k.startswith("ma_")))
         row = self.heading(sheet, row, "Backtest")
         row = self.statistics(sheet, row, "round_levels", lambda k: k.startswith("ma_"))
-        row = self.heading(sheet, row, "Hourly candles, last 10 trading days")
-        shown = range(max(0, len(s) - 70), len(s))
+        row = self.heading(sheet, row, f"Hourly candles, {self.shown}")
+        shown = range(self.chart_from, len(s))
         self.candle_rows = (row + 1, row + len(shown))
         self.table(sheet, row, ["Hour starting (IST)", "Open", "High", "Low", "Close", "100 MA", "Volume", "Close against MA %"], [
             [s.ts[i], s.open[i], s.high[i], s.low[i], s.close[i], s.ma[i], s.volume[i],
              (s.close[i] / s.ma[i] - 1) * 100 if s.ma[i] else None] for i in shown],
             ["dd mmm hh:mm", *["#,##0.00"] * 5, "#,##0", "+0.00;-0.00;0.00"])
         begin, end = self.candle_rows
-        for sign, colour in ((">", UP), ("<", DOWN)):
-            sheet.conditional_format(begin, 7, end, 7, {"type": "cell", "criteria": sign, "value": 0,
-                                                        "format": self.book.add_format({"bg_color": colour})})
+        self.signs(sheet, begin, end, 7)
         name = sheet.get_name()
         self.chart(sheet, (row, 9), "Close and 100 MA", [
             {"name": label, "categories": [name, begin, 0, end, 0], "values": [name, begin, c, end, c], "line": {"color": colour, "width": 2}}
@@ -313,10 +255,11 @@ class Report:
     def round_levels(self, sheet) -> None:
         def wanted(kind):
             return not kind.startswith("ma_")
-        row = self.heading(sheet, self.start(sheet, "Round level analysis", "Breakouts, breakdowns and recoveries at the levels in the settings."), "Signals today")
+        row = self.heading(sheet, self.start(sheet, "Round level analysis", "Breakouts, breakdowns and recoveries at the levels in the settings."), f"Signals {self.when}")
         row = self.signal_table(sheet, row, self.today("round_levels", wanted=wanted))
-        row = self.heading(sheet, row, "Signals of the last five trading days")
-        row = self.signal_table(sheet, row, [r for r in self.signals if r["strategy"] == "round_levels" and wanted(r["kind"])])
+        if self.when == "today":
+            row = self.heading(sheet, row, "Signals of the last five trading days")
+            row = self.signal_table(sheet, row, [r for r in self.signals if r["strategy"] == "round_levels" and wanted(r["kind"])])
         row = self.heading(sheet, row, "Backtest")
         self.statistics(sheet, row, "round_levels", wanted)
 
@@ -348,7 +291,7 @@ class Report:
                 number="#,##0", dates="hh:mm")
             row = self.table(sheet, row, ["Hour starting (IST)", "Close", "Previous high", "Previous low"],
                              [[s.ts[i], s.close[i], before["high"], before["low"]] for i in hours], ["hh:mm", *["#,##0.00"] * 3])
-        row = self.heading(sheet, row, "Signals today")
+        row = self.heading(sheet, row, f"Signals {self.when}")
         row = self.signal_table(sheet, row, self.today("previous_day"))
         row = self.heading(sheet, max(row, 22), "Backtest")
         self.statistics(sheet, row, "previous_day")
@@ -392,19 +335,8 @@ class Report:
             return
         contracts = self.options["contracts"]
         row = self.heading(sheet, row, "First and last values of the day")
-        heads = [f"{g} {when}" for g in ("Theta", "Vega", "Gamma", "IV %") for when in ("first", "last")]
-        begin = row + 1
-        row = self.table(sheet, row, ["Option", "Strike", "Premium first", "Premium last", "Premium change %", *heads], [
-            [c["label"], c["strike"], *(c["change"][k] for k in ("premium_first", "premium_last", "premium_percent")),
-             *(c["change"][f"{g}_{when}"] for g in ("theta", "vega", "gamma", "iv") for when in ("first", "last"))] for c in contracts],
-            [None, "#,##0", "0.00", "0.00", "+0.0;-0.0;0.0", "0.0", "0.0", "0.00", "0.00", "0.00000", "0.00000", "0.0", "0.0"])
-        for sign, colour in ((">", UP), ("<", DOWN)):
-            sheet.conditional_format(begin, 4, begin + len(contracts) - 1, 4, {"type": "cell", "criteria": sign, "value": 0,
-                                                                               "format": self.book.add_format({"bg_color": colour})})
-        sources = {p["greeks_source"] for c in contracts for p in c["points"]} - {None}
-        sheet.write(row - 1, 0, "Greeks: " + {frozenset(["model"]): "estimated by the app's pricing model.", frozenset(["provider"]): "from the data provider."}
-                    .get(frozenset(sources), "from more than one source; see the last column of the options sheets."), self.style(italic=True))
-        row = self.heading(sheet, row + 1, f"Week to expiry on {self.options['expiry']:%d %b %Y}: daily averages")
+        row = self.option_changes(sheet, row, contracts)
+        row = self.heading(sheet, row, f"Week to expiry on {self.options['expiry']:%d %b %Y}: daily averages")
         row = self.table(sheet, row, ["Day", "Days left", "Sideways", "ATM theta", "OTM theta", "ATM theta share %", "OTM theta share %", "ATM vega",
                                       "OTM vega", "ATM gamma", "OTM gamma", "ATM premium change %", "OTM premium change %"], [
             [f"{d['day']:%d %b}", d["days_to_expiry"], "yes" if d["sideways"] else "no", d["atm"]["theta"], d["otm"]["theta"], d["atm"]["theta_percent"],

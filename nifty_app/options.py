@@ -28,6 +28,12 @@ def recorded_expiries(db) -> list[date]:
                            .order_by(OptionContract.expiry.desc())))
 
 
+def nearest_expiries(db) -> dict[date, date]:
+    """The nearest expiry that was recorded on each day."""
+    day = func.date(func.timezone("Asia/Kolkata", OptionSnapshot.slot))
+    return dict(db.execute(select(day, func.min(OptionContract.expiry)).join(OptionContract).group_by(day)).all())
+
+
 def load_chain(db, day: date, expiry: date | None = None) -> tuple[date, dict[datetime, list[dict]]] | None:
     """Everything saved on one day for one expiry (the nearest by default), grouped by time."""
     begin = datetime.combine(day, time(0), IST)
@@ -167,17 +173,36 @@ def model_check(points) -> dict | None:
 
 # The week up to expiry
 
+def week_of(day: date, nearest: dict[date, date], conf: dict, cal: MarketCalendar) -> date:
+    """The expiry that ends the week of `day`: the nearest one recorded, or else the one the weekday rule expects."""
+    recorded = nearest.get(day)
+    if recorded and (recorded - day).days < 7:
+        return recorded
+    return scheduled_expiry(day, conf["options"]["expiry_weekday"], cal)
+
+
+def week_days(expiry: date, nearest: dict[date, date], conf: dict, cal: MarketCalendar) -> list[date]:
+    """The trading days of the week that ends at `expiry`. An expiry that a holiday moved can make a week shorter or longer."""
+    days = (expiry - timedelta(days=n) for n in range(9, -1, -1))
+    return [d for d in days if (cal.session_kind(d) or d in nearest) and week_of(d, nearest, conf, cal) == expiry]
+
+
+def week_reports(db, expiry: date, conf: dict, cal: MarketCalendar, last: date | None = None) -> list[dict]:
+    """The report of each recorded day of the week up to `last`, following the options of that expiry only."""
+    nearest = nearest_expiries(db)
+    days = [d for d in week_days(expiry, nearest, conf, cal) if d in nearest and (last is None or d <= last)]
+    return [r for d in days if (r := day_report(db, d, conf, cal, expiry))]
+
+
+def day_summary(report: dict) -> dict:
+    """One line for the comparison of days: averages at the money and out of the money."""
+    return {k: report[k] for k in ("day", "days_to_expiry", "sideways", "spot_first", "spot_last")} | {
+        name: day_average([c for c in report["contracts"] if c["label"].startswith(name.upper())]) for name in ("atm", "otm")}
+
+
 def expiry_week(db, expiry: date, conf: dict, cal: MarketCalendar) -> list[dict]:
-    """One line for each recorded day of the week that ends at `expiry`, following that expiry only."""
-    out = []
-    for day in sorted(d for d in recorded_days(db) if expiry - timedelta(days=7) < d <= expiry):
-        report = day_report(db, day, conf, cal, expiry)
-        if report:
-            groups = {"atm": [c for c in report["contracts"] if c["label"].startswith("ATM")],
-                      "otm": [c for c in report["contracts"] if c["label"].startswith("OTM")]}
-            out.append({k: report[k] for k in ("day", "days_to_expiry", "sideways", "spot_first", "spot_last")}
-                       | {name: day_average(group) for name, group in groups.items()})
-    return out
+    """One line for each recorded day of the week that ends at `expiry`."""
+    return [day_summary(r) for r in week_reports(db, expiry, conf, cal)]
 
 
 def day_average(contracts: list[dict]) -> dict:
