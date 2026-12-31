@@ -7,6 +7,7 @@ import sys
 from datetime import date, datetime
 
 import httpx
+from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from . import db as database
@@ -96,15 +97,23 @@ def percent(value, digits=0):
     return "-" if value is None else f"{value:.{digits}f}%"
 
 
+def latest_day(s) -> date | None:
+    """The last day with candles or options."""
+    candle = s.scalar(select(func.max(database.Candle.ts)))
+    return max(([candle.astimezone(IST).date()] if candle else []) + recorded_days(s)[:1], default=None)
+
+
 def make_report(args):
-    from .reports import create
+    from .daily import write_reports
     with database.session() as s:
-        try:
-            path = create(s, settings(), strategy_rules(), market_calendar(), args.day)
-        except ValueError as e:
-            print(e)
-            return 1
-    print(f"Created {path.name}. Download it at http://localhost:8000/reports")
+        days = [args.day] if args.day else recorded_days(s) if args.all else [d for d in [latest_day(s)] if d]
+        names = write_reports(s, settings(), strategy_rules(), market_calendar(), days, datetime.now(IST), again=not args.all)
+    for name in names:
+        print(f"Created {name}")
+    if not names:
+        print("Every report is final already." if args.all and days else "Nothing is stored to report on. Run load-history first.")
+        return 0 if args.all and days else 1
+    print("Download them at http://localhost:8000/reports")
 
 
 def collect_daily(args):
@@ -130,8 +139,8 @@ def main(argv=None):
         ("data-check", data_check, "look for gaps in the stored candles"),
         ("backtest", backtest, "test the strategies on the stored candles"),
         ("options-report", options_report, "show how the recorded options moved"),
-        ("report", make_report, "write the Excel report for one day"),
-        ("collect-daily", collect_daily, "fetch the whole day near the close and write the Excel report"),
+        ("report", make_report, "write the Excel reports for one day and its week"),
+        ("collect-daily", collect_daily, "fetch the whole day near the close and write the Excel reports"),
         ("serve", serve, "open the app at http://localhost:8000"),
     ]:
         p = sub.add_parser(name, help=text)
@@ -143,6 +152,8 @@ def main(argv=None):
             p.add_argument("--allow-gaps", action="store_true", help="run although candles are missing")
         if name in ("options-report", "report"):
             p.add_argument("--day", type=date.fromisoformat, help="for example 2026-12-30; the latest by default")
+        if name == "report":
+            p.add_argument("--all", action="store_true", help="every recorded day and week that has no final report yet")
         if name == "collect-daily":
             p.add_argument("--once", action="store_true", help="fetch now, then stop")
         if name == "serve":

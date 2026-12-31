@@ -17,15 +17,41 @@ from .backtest import DataNotReady, refresh
 from .config import IST, MarketCalendar
 from .db import one_download
 from .loader import load
-from .options import recorded_days
+from .options import nearest_expiries, recorded_days, week_of
+from .options_report import create_options, create_options_week
 from .providers.base import AccountError, LoginError, MarketDataProvider, ProviderError
 from .recorder import fetch_days, last_success, record_live, slots
 from .reports import create, saved
+from .week_report import create_week
 
 log = logging.getLogger(__name__)
 TRIES, PAUSE = 5, 180  # attempts for each planned fetch, and seconds between them
 REPORT_DAYS = 7         # recent days that should have a final report
 PROBLEMS = (ProviderError, httpx.HTTPError, SQLAlchemyError)
+
+
+def write_reports(db, conf: dict, rules: dict, cal: MarketCalendar, days: list[date], now: datetime, again: bool = False) -> list[str]:
+    """Write the reports of these days and of the weeks they belong to, and return the names of the files.
+    Final reports are left alone, unless `again` is set. One that fails doesn't stop the others."""
+    nearest, days = nearest_expiries(db), sorted(days)
+    weeks = sorted({week_of(d, nearest, conf, cal) for d in days})
+    done = {(r["subject"], r["period"], r["day"]) for r in saved() if r["kind"] == "final" and not again}
+    jobs = [("nifty", "day", d, lambda d=d: create(db, conf, rules, cal, d, now)) for d in days]
+    jobs += [("options", "day", d, lambda d=d: create_options(db, conf, cal, d, now)) for d in days]
+    jobs += [("nifty", "week", w, lambda w=w: create_week(db, conf, rules, cal, w, now)) for w in weeks]
+    jobs += [("options", "week", w, lambda w=w: create_options_week(db, conf, cal, w, now)) for w in weeks]
+    names = []
+    for subject, period, day, write in jobs:
+        if (subject, period, str(day)) in done:
+            continue
+        try:
+            names.append(write().name)
+        except ValueError as e:  # nothing is stored for it
+            log.warning("No %s report for the %s %s: %s", subject, period, day, e)
+        except Exception:
+            db.rollback()
+            log.exception("The %s report for the %s %s failed. Try again with: docker compose run --rm cli report --all", subject, period, day)
+    return names
 
 
 class DailyJob:
@@ -75,17 +101,9 @@ class DailyJob:
         except Exception:
             db.rollback()
             log.exception("The backtest failed")
-        done = {r["day"] for r in saved() if r["kind"] == "final"}
         first_fetch = datetime.combine(now.date(), time.fromisoformat(min(self.conf["options"]["fetch_times"])), IST)
-        for day in reversed(recorded_days(db)[:REPORT_DAYS]):  # includes days that were caught up
-            if str(day) in done or (day == now.date() and now < first_fetch):
-                continue
-            try:
-                report.append(f"Report: {create(db, self.conf, self.rules, self.cal, day, now).name}")
-            except Exception:
-                db.rollback()
-                log.exception("The report for %s failed. Try again with: docker compose run --rm cli report --day %s", day, day)
-        return report
+        days = [d for d in recorded_days(db)[:REPORT_DAYS] if d != now.date() or now >= first_fetch]  # includes days that were caught up
+        return report + [f"Report: {name}" for name in write_reports(db, self.conf, self.rules, self.cal, days, now)]
 
     def latest_close(self, now: datetime) -> datetime:
         """Today's close on a trading day. On other days the latest candles are complete already."""
