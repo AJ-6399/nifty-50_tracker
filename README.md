@@ -2,7 +2,7 @@
 
 A local web app that studies the NIFTY 50 index: three years of 1-hour and daily candles
 for backtesting, and the 15-minute prices of NIFTY options with their Greeks.
-The results appear in a dashboard with charts and in a daily Excel report.
+The results appear in a dashboard with charts and in a daily and weekly Excel reports.
 
 **Stack:** Python, FastAPI, PostgreSQL, SQLAlchemy, Alembic, XlsxWriter, React,
 Tailwind CSS, TradingView Lightweight Charts, Docker Compose, Caddy, pytest
@@ -23,7 +23,7 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
 | `migrate` | creates or updates the tables, then exits |
 | `web` | dashboard and API on http://localhost:8000, API docs at `/docs` |
 | `website` | optional: puts the pages on the internet with HTTPS (Caddy) |
-| `recorder` | fetches the whole day and writes the report at 15:15 and 15:31, and sleeps in between |
+| `recorder` | fetches the whole day and writes the reports at 15:15 and 15:31, and sleeps in between |
 | `cli` | runs single commands, such as `load-history` |
 | `test` | runs the tests |
 
@@ -43,7 +43,10 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
 | `nifty_app/strategies/` | round levels, chart patterns, previous day high and low |
 | `nifty_app/backtest.py` | judges each signal and calculates the statistics |
 | `nifty_app/overview.py` | what the market looks like now, and whether a result beats chance |
-| `nifty_app/reports.py` | the Excel report with its ten sheets |
+| `nifty_app/workbook.py` | the styles, tables and charts that all Excel reports share |
+| `nifty_app/reports.py` | the daily NIFTY report with its ten sheets |
+| `nifty_app/options_report.py` | the daily and weekly options reports, with a sheet of charts for each day |
+| `nifty_app/week_report.py` | the weekly NIFTY report |
 | `nifty_app/accounts.py` | accounts, passwords and login sessions |
 | `nifty_app/web/auth.py` | the login, and the guard in front of the API |
 | `nifty_app/web/app.py` | the API, which also serves the finished pages |
@@ -75,6 +78,8 @@ Angel One API ──> provider layer ──┬─> loader ───> candles ─
   day. Contracts that haven't expired keep their history, so missed days are fetched later.
 - **Provisional and final reports.** A report is final only when all hourly candles and option prices of the
   day are stored. Until then it lists what is missing, and the final report replaces it.
+- **A week ends at the expiry.** The weekly NIFTY and options reports cover the same days, from the day after one
+  expiry to the next. The daily options report also holds the earlier days of its week. A day that wasn't recorded is named.
 - **Greeks are labelled.** The provider gives Greeks only for the present moment. Other times are
   estimated from the option and NIFTY prices of that time and marked `model`. Where both exist,
   the options page shows how far apart they are. One comparison never mixes the two.

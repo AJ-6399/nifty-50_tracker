@@ -308,7 +308,7 @@ def test_slot_times():
 # Reports
 
 def reports():
-    return [(r["day"], r["kind"]) for r in saved()]
+    return [(r["day"], r["kind"]) for r in saved() if (r["subject"], r["period"]) == ("nifty", "day")]
 
 
 def test_reports_are_provisional_then_final(db):
@@ -324,6 +324,17 @@ def test_reports_are_made_for_days_that_were_missed(db):
     fake, job = build(db, at(TUESDAY, "10:05"))
     job.run()
     assert reports()[0] == ("2026-12-28", "final")  # and none yet for today, which has just begun
+
+
+def test_each_fetch_writes_daily_and_weekly_reports(db):
+    fake, job = build(db, at(MONDAY, "15:31"))
+    job.run()
+    names = {r["name"] for r in saved()}
+    assert {"nifty-2026-12-28-final.xlsx", "nifty-options-2026-12-28-final.xlsx",
+            "nifty-week-2026-12-29-provisional.xlsx", "nifty-options-week-2026-12-29-provisional.xlsx"} <= names
+    fake.now = at(TUESDAY, "15:31")  # the expiry day ends the week
+    job.run()
+    assert {(r["subject"], r["kind"]) for r in saved() if (r["period"], r["day"]) == ("week", "2026-12-29")} == {("nifty", "final"), ("options", "final")}
 
 
 def test_a_failed_report_does_not_fail_the_fetch(db, monkeypatch):
