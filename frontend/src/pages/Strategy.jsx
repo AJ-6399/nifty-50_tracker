@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import { PriceChart } from "../charts.jsx";
 import { day, moment, num, pct, useData, words } from "../lib.js";
-import { Bars, Card, Choice, Command, Expects, Legend, Result, Table, Title, Waiting } from "../ui.jsx";
+import { Bars, Card, Choice, Command, Expects, Legend, Result, Table, Title, Verdict, Waiting } from "../ui.jsx";
 
 const ABOUT = {
   round_levels: "What NIFTY does at round numbers such as 25,000, and at its 100-period moving average.",
@@ -89,7 +89,7 @@ function Page({ name }) {
       <Card title="All statistics" className="mt-4">
         <Table rows={run.summary} strong={(k) => k.kind === "all"} columns={[
           ["Signal", (k) => words(k.kind)], ["Total", (k) => k.signals], ["Successful", (k) => k.successful], ["Failed", (k) => k.failed], ["Success", (k) => pct(k.success_rate)],
-          ["By chance", (k) => pct(k.chance_rate)], ["Verdict", (k) => k.verdict, "text"], ["Level held", (k) => pct(k.level_held_rate, 0)], ["Average move", (k) => pct(k.average_move, 2)],
+          ["By chance", (k) => pct(k.chance_rate)], ["Verdict", (k) => <Verdict value={k.verdict} />, "text"], ["Level held", (k) => pct(k.level_held_rate, 0)], ["Average move", (k) => pct(k.average_move, 2)],
           ["Best move", (k) => pct(k.average_best, 2)], ["Worst move", (k) => pct(k.average_worst, 2)], ["Hours to result", (k) => num(k.average_bars, 1)],
           ["Volume confirmed", (k) => pct(k.volume_confirmed_rate, 0)], ["After costs", (k) => pct(k.average_net, 2)]]} />
       </Card>

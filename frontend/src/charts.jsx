@@ -11,7 +11,7 @@ const label = (t) => {  // the time under the pointer
 function look() {
   return {
     autoSize: true,
-    layout: { background: { color: "transparent" }, textColor: colour("muted"), panes: { separatorColor: colour("line") } },
+    layout: { background: { color: "transparent" }, textColor: colour("muted"), fontFamily: getComputedStyle(document.body).fontFamily, panes: { separatorColor: colour("line") } },
     grid: { vertLines: { visible: false }, horzLines: { color: colour("line") } },
     rightPriceScale: { borderVisible: false },
     timeScale: { borderColor: colour("line"), timeVisible: true, secondsVisible: false },
@@ -21,8 +21,9 @@ function look() {
 }
 
 /** Hourly candles with the average, volume below, and marks for signals.
+ *  last: how many candles to show at first. average, volume: whether to draw them.
  *  focus: a signal to bring into view, with its level drawn. */
-export function PriceChart({ data, signals = [], levels = [], focus, last = 120, height = 460 }) {
+export function PriceChart({ data, signals = [], levels = [], focus, last = 120, height = 460, average = true, volume: withVolume = true }) {
   const box = useRef(null), dark = useDark(), [under, setUnder] = useState(null), parts = useRef(null);
 
   useEffect(() => {
@@ -35,25 +36,27 @@ export function PriceChart({ data, signals = [], levels = [], focus, last = 120,
     const quiet = { lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false };
     const line = (column, name, more) => chart.addSeries(LineSeries, { ...quiet, color: colour(name), ...more })
       .setData(times.map((time, i) => (data[column][i] == null ? { time } : { time, value: data[column][i] })));
-    line("ma", "c1");
+    if (average) line("ma", "c1");
     if (levels.includes("previous_day")) for (const [column, name] of [["previous_high", "c3"], ["previous_low", "c2"]]) line(column, name, { lineWidth: 1, lineType: 1 });
     for (const price of levels.filter((x) => typeof x === "number")) candles.createPriceLine({ price, color: colour("neutral"), lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: true, title: "" });
-    const volume = chart.addSeries(HistogramSeries, { color: colour("neutral"), priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: false }, 1);
-    volume.setData(times.map((time, i) => (data.volume[i] == null ? { time } : { time, value: data.volume[i] })));
-    chart.panes()[1].setHeight(90);
+    if (withVolume) {
+      const volume = chart.addSeries(HistogramSeries, { color: colour("neutral"), priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: false }, 1);
+      volume.setData(times.map((time, i) => (data.volume[i] == null ? { time } : { time, value: data.volume[i] })));
+      chart.panes()[1].setHeight(90);
+    }
     chart.timeScale().setVisibleLogicalRange({ from: times.length - last, to: times.length + 2 });
     const index = new Map(times.map((t, i) => [t, i]));
     chart.subscribeCrosshairMove((e) => setUnder(index.get(e.time) ?? null));
     parts.current = { chart, candles, index, marks: createSeriesMarkers(candles, []) };
     return () => { parts.current = null; chart.remove(); };
-  }, [data, dark, last, JSON.stringify(levels)]);
+  }, [data, dark, last, average, withVolume, JSON.stringify(levels)]);
 
   useEffect(() => {  // drawing marks doesn't move the view
     parts.current?.marks.setMarkers(signals.map((s) => ({
       time: chartTime(s.ts), position: s.direction > 0 ? "belowBar" : "aboveBar", shape: s.direction > 0 ? "arrowUp" : "arrowDown",
       color: s.result === "success" ? colour("up") : s.result === "failed" ? colour("down") : colour("muted"),
     })).sort((a, b) => a.time - b.time));
-  }, [signals, data, dark, last, JSON.stringify(levels)]);
+  }, [signals, data, dark, last, average, withVolume, JSON.stringify(levels)]);
 
   useEffect(() => {
     if (!focus || !parts.current) return;
@@ -69,9 +72,9 @@ export function PriceChart({ data, signals = [], levels = [], focus, last = 120,
     <div>
       <p className="mb-2 min-h-10 text-sm tabular-nums text-muted">
         {label(chartTime(data.time[i]))} · Open {num(data.open[i])} · High {num(data.high[i])} · Low {num(data.low[i])} · Close <b className="text-text">{num(data.close[i])}</b>
-        {" "}· <span className="text-c1">■</span> 100 MA {num(data.ma[i])}
+        {average && <> · <span className="text-c1">■</span> 100 MA {num(data.ma[i])}</>}
         {levels.includes("previous_day") && <> · <span className="text-c3">■</span> Previous high {num(data.previous_high[i])} · <span className="text-c2">■</span> Previous low {num(data.previous_low[i])}</>}
-        {" "}· {data.volume_of} volume {num(data.volume[i], 0)}
+        {withVolume && <> · {data.volume_of} volume {num(data.volume[i], 0)}</>}
       </p>
       <div ref={box} style={{ height }} />
     </div>
